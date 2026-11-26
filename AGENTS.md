@@ -8,7 +8,7 @@ AVH is an emergency remote-control tool. A **host** app runs on the machine to b
 exposes it over **Tailcat.Link** (no IP, no open port). A **client** connects and runs shell
 commands and file operations. There are two clients: a windowed hub and a text CLI.
 
-Three projects, one solution (`AgentVirtualHand.slnx`), .NET 10, Tailcat.Link **0.5.10** (NuGet):
+Three projects, one solution (`AgentVirtualHand.slnx`), .NET 10, Tailcat.Link **0.5.11** (NuGet):
 
 - `src/AgentVirtualHand` -> builds **`avh`** (host GUI, and `--headless` mode). Avalonia + Kestrel.
 - `src/AgentVirtualHand.Hub` -> builds **`avh-hub`** (windowed client, list of machines).
