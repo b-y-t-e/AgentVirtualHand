@@ -42,7 +42,9 @@ python deploy.py --build --local --no-bump   # build into artifacts/ only, nothi
 python deploy.py                  # site only;  --preview serves it on http://localhost:8041/avh/
 ```
 
-`version.txt` is the single version (`Directory.Build.props`); commit it after a deploy. Needs `vpk`
+`version.txt` is the single version (`Directory.Build.props`); commit it after a deploy.
+**Every commit that changes `version.txt` gets an annotated tag `v<version>`** (`git tag -a v0.1.2 -m "AVH 0.1.2"`),
+pushed with the commit (`git push origin master --follow-tags`). Needs `vpk`
 (`dotnet tool install -g vpk`) and `ftp_credentials.json` in the root - git-ignored, the repo is public.
 Auto-update (`AppUpdates`, Hub project, linked into Assist) only works in the Setup install: it checks
 `/avh/updates/<hub|assist>/` at start and every 30 min, downloads in the background and shows
