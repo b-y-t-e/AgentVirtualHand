@@ -18,6 +18,34 @@ public sealed record TextLine(IReadOnlyList<TextWord> Words)
     public string Text => string.Join(' ', Words.Select(w => w.Text));
 }
 
+/// <summary>
+/// Kontrolka z UI Automation (albo innego drzewa dostepnosci): dokladna nazwa i rola, ramka w pikselach
+/// zrzutu. Laczona z OCR - OCR daje dokladne polozenie liter, UIA poprawna pisownie i to, co OCR przeoczyl.
+/// </summary>
+public sealed record ScreenElement(ElementRole Role, string Name, double X, double Y, double Width, double Height)
+{
+    /// <summary>Tresc pola (Edit/ComboBox); null = brak albo haslo.</summary>
+    public string? Value { get; init; }
+    /// <summary>CheckBox/RadioButton/przelacznik: zaznaczony?</summary>
+    public bool? Checked { get; init; }
+    public bool Enabled { get; init; } = true;
+    public bool Selected { get; init; }
+    public bool Focused { get; init; }
+
+    public double Right => X + Width;
+    public double Bottom => Y + Height;
+    public double CenterX => X + Width / 2;
+    public double CenterY => Y + Height / 2;
+    public bool Contains(double x, double y, double slack = 0)
+        => x >= X - slack && x <= Right + slack && y >= Y - slack && y <= Bottom + slack;
+}
+
+public enum ElementRole
+{
+    Text, Button, CheckBox, RadioButton, Edit, ComboBox, Hyperlink, MenuItem, TabItem, ListItem, TreeItem,
+    HeaderItem, DataItem, Other,
+}
+
 /// <summary>Dodatkowy znacznik na siatce, np. ref kontrolki UI Automation: "[17]" w lewym gornym rogu ramki.</summary>
 public sealed record ScreenMark(string Label, double X, double Y, double Width, double Height);
 
@@ -66,7 +94,8 @@ public sealed record ScreenSnapshot(
     int Height,
     IReadOnlyList<TextLine> Lines,
     GrayImage? Image = null,
-    IReadOnlyList<ScreenMark>? Marks = null);
+    IReadOnlyList<ScreenMark>? Marks = null,
+    IReadOnlyList<ScreenElement>? Elements = null);
 
 public enum BackgroundMode
 {
@@ -109,6 +138,18 @@ public sealed record AsciiOptions
 
     /// <summary>Linijka z numerami kolumn u gory i numerami wierszy z lewej.</summary>
     public bool Ruler { get; init; } = true;
+
+    /// <summary>Kontrolki z UIA: poprawiaja pisownie OCR i uzupelniaja tekst, ktorego OCR nie odczytal.</summary>
+    public bool UseElements { get; init; } = true;
+
+    /// <summary>
+    /// Wstawiac nazwe kontrolki, gdy OCR nie znalazl w jej ramce zadnego tekstu? Domyslnie nie: UIA zglasza
+    /// tez niewidoczne elementy (hover, przewiniete, nieaktualne). Zamiast tego doczytaj je OCR wycinkow.
+    /// </summary>
+    public bool SynthesizeUnread { get; init; }
+
+    /// <summary>Znaczniki kontrolek: [ OK ], [x] opcja, ( ) radio, [pole    ], [lista  v].</summary>
+    public bool DecorateControls { get; init; } = true;
 
     /// <summary>Wiersz opisu: rozmiar ekranu, siatki i wzor przeliczenia komorki na piksel.</summary>
     public bool Header { get; init; } = true;

@@ -26,10 +26,94 @@ public static class AsciiRenderer
         if (options.Background != BackgroundMode.None && screen.Image is { } image)
             Background.Draw(grid, screen, image, cellWidth, cellHeight, options);
 
-        PlaceText(grid, screen.Lines, cellWidth, cellHeight, stats);
+        var lines = screen.Lines;
+        var elements = options.UseElements ? screen.Elements ?? [] : [];
+        if (elements.Count > 0)
+        {
+            var (charWidth, lineHeight) = TextMetrics(screen.Lines, cellWidth, cellHeight);
+            lines = Fusion.Apply(screen.Lines, elements, charWidth, lineHeight, stats, options.SynthesizeUnread);
+        }
+
+        PlaceText(grid, lines, cellWidth, cellHeight, stats);
+        if (options.DecorateControls && elements.Count > 0) Decorate(grid, elements, cellWidth, cellHeight, stats);
         if (screen.Marks is { Count: > 0 } marks) PlaceMarks(grid, marks, cellWidth, cellHeight, stats);
 
-        return new AsciiScreen(screen.Width, screen.Height, columns, rows, cellWidth, cellHeight, grid.Chars, stats, options);
+        return new AsciiScreen(screen.Width, screen.Height, columns, rows, cellWidth, cellHeight, grid.Chars, grid.Words, stats, options);
+    }
+
+    /// <summary>Mediana szerokosci litery i wysokosci slowa z OCR (do wstawiania tekstu z UIA w tej samej skali).</summary>
+    internal static (double CharWidth, double LineHeight) TextMetrics(IReadOnlyList<TextLine> lines, double cellWidth, double cellHeight)
+    {
+        var words = lines.SelectMany(l => l.Words).Where(w => w.Text.Length > 0 && w.Width > 0).ToList();
+        if (words.Count == 0) return (cellWidth, cellHeight * 0.7);
+        var widths = words.Select(w => w.Width / w.Text.Length).Order().ToList();
+        var heights = words.Select(w => w.Height).Order().ToList();
+        return (widths[widths.Count / 2], heights[heights.Count / 2]);
+    }
+
+    /// <summary>
+    /// Znaczniki kontrolek na ramce UIA: [ przycisk ], [x]/[ ] pole wyboru, (*)/( ) radio, [pole    ], [lista  v].
+    /// Pisze tylko w komorki bez tekstu; wysokie kontrolki (edytory, dokumenty) i bardzo szerokie pomija.
+    /// </summary>
+    private static void Decorate(Grid grid, IReadOnlyList<ScreenElement> elements, double cw, double ch, RenderStats stats)
+    {
+        foreach (var e in elements)
+        {
+            if (e.Height > ch * 2.2 || e.Width < cw * 1.5) continue;
+            var row = CellIndex(e.CenterY, ch, grid.Rows);
+            var c0 = CellIndex(e.X, cw, grid.Columns);
+            var c1 = CellIndex(e.Right - 0.01, cw, grid.Columns);
+            switch (e.Role)
+            {
+                case ElementRole.Button when c1 - c0 <= 40:
+                    // Przycisk-ikona bez tekstu: puste [] tylko zasmiecaja - zostaje plamka grafiki (i #ref, jesli sa).
+                    if (!HasText(grid, row, c0, c1)) break;
+                    if (Bracket(grid, row, c0, c1)) stats.ControlsDecorated++;
+                    break;
+                case ElementRole.Edit or ElementRole.ComboBox when c1 - c0 >= 3:
+                    for (var c = c0 + 1; c < c1; c++)
+                        if (grid.Kinds[row, c] == CellKind.Background) grid.Set(row, c, ' ', CellKind.Empty);
+                    if (e.Role == ElementRole.ComboBox && grid.Kinds[row, c1 - 1] != CellKind.Text) grid.Set(row, c1 - 1, 'v', CellKind.Text);
+                    if (Bracket(grid, row, c0, c1)) stats.ControlsDecorated++;
+                    break;
+                case ElementRole.CheckBox or ElementRole.RadioButton when e.Checked is not null || e.Role == ElementRole.RadioButton:
+                    var on = e.Checked == true || (e.Role == ElementRole.RadioButton && e.Selected);
+                    var glyph = e.Role == ElementRole.CheckBox ? (on ? "[x]" : "[ ]") : (on ? "(*)" : "( )");
+                    // Kwadracik jest na lewej krawedzi ramki; gdy tam juz tekst - tuz przed tekstem.
+                    foreach (var start in new[] { c0, c0 - 4 })
+                    {
+                        if (start < 0 || start + 3 > grid.Columns || !grid.SpanIsFree(row, start, start + 3)) continue;
+                        for (var k = 0; k < 3; k++) grid.Set(row, start + k, glyph[k], CellKind.Text);
+                        stats.ControlsDecorated++;
+                        break;
+                    }
+                    break;
+            }
+        }
+    }
+
+    private static bool HasText(Grid grid, int row, int c0, int c1)
+    {
+        for (var c = Math.Max(0, c0); c <= Math.Min(grid.Columns - 1, c1); c++)
+            if (grid.Kinds[row, c] == CellKind.Text && char.IsLetterOrDigit(grid.Chars[row, c])) return true;
+        return false;
+    }
+
+    /// <summary>'[' na lewej i ']' na prawej krawedzi ramki - albo o komorke dalej, gdy krawedz zajmuje tekst.</summary>
+    private static bool Bracket(Grid grid, int row, int c0, int c1)
+    {
+        int Free(int col, int step)
+        {
+            for (var k = 0; k < 2; k++, col += step)
+                if (col >= 0 && col < grid.Columns && grid.Kinds[row, col] is CellKind.Empty or CellKind.Background) return col;
+            return -1;
+        }
+        var left = Free(c0, -1);
+        var right = Free(c1, +1);
+        if (left < 0 || right < 0 || right <= left) return false;
+        grid.Set(row, left, '[', CellKind.Text);
+        grid.Set(row, right, ']', CellKind.Text);
+        return true;
     }
 
     /// <summary>Komorka = mediana szerokosci litery na ekranie, zeby tekst miescil sie w swoich ramkach.</summary>
@@ -48,7 +132,8 @@ public static class AsciiRenderer
 
     private static void PlaceText(Grid grid, IReadOnlyList<TextLine> lines, double cw, double ch, RenderStats stats)
     {
-        var ordered = lines.Where(l => l.Words.Count > 0).OrderBy(l => l.CenterY).ThenBy(l => l.X).ToList();
+        var ordered = MergePieces(lines.Where(l => l.Words.Count > 0).ToList(), cw)
+            .OrderBy(l => l.CenterY).ThenBy(l => l.X).ToList();
 
         // Najpierw czyscimy tlo pod wszystkimi ramkami tekstu: krawedzie liter nie zostawiaja smieci.
         foreach (var line in ordered)
@@ -60,6 +145,7 @@ public static class AsciiRenderer
                     if (grid.Kinds[r, c] == CellKind.Background) grid.Set(r, c, ' ', CellKind.Empty);
         }
 
+        var placed = new List<(double Top, double Bottom, int Row)>();
         foreach (var line in ordered)
         {
             // Kazde slowo w swojej kolumnie (zachowuje kolumny tabel), ale co najmniej spacja odstepu.
@@ -86,6 +172,13 @@ public static class AsciiRenderer
             first = Math.Max(0, first);
 
             var home = CellIndex(line.CenterY, ch, grid.Rows);
+            // Ta sama linia wizualna (OCR rozbil ja na kawalki o troche innej wysokosci) -> ten sam wiersz.
+            var band = placed
+                .Select(p => (p.Row, Overlap: Math.Min(p.Bottom, line.Bottom) - Math.Max(p.Top, line.Y), Height: Math.Max(p.Bottom - p.Top, line.Bottom - line.Y)))
+                .Where(p => p.Height > 0 && p.Overlap >= 0.55 * p.Height)
+                .OrderByDescending(p => p.Overlap / p.Height)
+                .FirstOrDefault();
+            if (band.Height > 0) home = band.Row;
             var row = -1;
             foreach (var candidate in new[] { home, home + 1, home - 1 })
             {
@@ -106,6 +199,7 @@ public static class AsciiRenderer
             for (var i = 0; i < line.Words.Count && !(truncated && grid.Stop); i++)
             {
                 var text = line.Words[i].Text;
+                grid.Words.Add(new PlacedWord(line.Words[i], row, starts[i], starts[i] + text.Length));
                 for (var k = 0; k < text.Length; k++)
                 {
                     var c = starts[i] + k;
@@ -126,14 +220,44 @@ public static class AsciiRenderer
             }
             grid.Stop = false;
             stats.LinesPlaced++;
+            placed.Add((line.Y, line.Bottom, row));
         }
+    }
+
+    /// <summary>
+    /// OCR potrafi rozbic jedna linie wizualna na kilka (kawalki o innej wysokosci, przeplecione slowa).
+    /// Kawalki w tym samym pasie (pionowe nakladanie >= polowy wyzszego) i blisko siebie w poziomie
+    /// (odstep <= 2 litery albo nakladanie) skladamy w jedna linie posortowana po X.
+    /// </summary>
+    internal static List<TextLine> MergePieces(List<TextLine> lines, double charWidth)
+    {
+        var groups = lines.Select(l => l.Words.ToList()).ToList();
+        bool merged;
+        do
+        {
+            merged = false;
+            for (var i = 0; i < groups.Count && !merged; i++)
+                for (var j = i + 1; j < groups.Count && !merged; j++)
+                {
+                    var a = groups[i]; var b = groups[j];
+                    double aTop = a.Min(w => w.Y), aBottom = a.Max(w => w.Bottom), bTop = b.Min(w => w.Y), bBottom = b.Max(w => w.Bottom);
+                    var overlap = Math.Min(aBottom, bBottom) - Math.Max(aTop, bTop);
+                    if (overlap < 0.5 * Math.Max(aBottom - aTop, bBottom - bTop)) continue;
+                    var gap = Math.Max(a.Min(w => w.X), b.Min(w => w.X)) - Math.Min(a.Max(w => w.Right), b.Max(w => w.Right));
+                    if (gap > 2 * charWidth) continue;
+                    a.AddRange(b);
+                    groups.RemoveAt(j);
+                    merged = true;
+                }
+        } while (merged);
+        return groups.Select(g => new TextLine(g.OrderBy(w => w.X).ToList())).ToList();
     }
 
     private static void PlaceMarks(Grid grid, IReadOnlyList<ScreenMark> marks, double cw, double ch, RenderStats stats)
     {
         foreach (var mark in marks)
         {
-            var label = "[" + mark.Label + "]";
+            var label = "#" + mark.Label;
             var col = Math.Clamp(CellIndex(mark.X, cw, grid.Columns), 0, Math.Max(0, grid.Columns - label.Length));
             var top = CellIndex(mark.Y, ch, grid.Rows);
             var middle = CellIndex(mark.Y + mark.Height / 2, ch, grid.Rows);
@@ -165,6 +289,9 @@ public static class AsciiRenderer
     }
 }
 
+/// <summary>Slowo na siatce: komorki [StartColumn, EndColumn) w wierszu Row i jego prawdziwa ramka w pikselach.</summary>
+public sealed record PlacedWord(TextWord Source, int Row, int StartColumn, int EndColumn);
+
 internal enum CellKind : byte { Empty, Background, Text, Mark }
 
 internal sealed class Grid
@@ -174,6 +301,7 @@ internal sealed class Grid
     public char[,] Chars { get; }
     public CellKind[,] Kinds { get; }
     public bool Stop;
+    public List<PlacedWord> Words { get; } = [];
 
     public Grid(int columns, int rows)
     {
@@ -209,8 +337,19 @@ public sealed class RenderStats
     public int LinesTruncated { get; internal set; }
     public int CharsClipped { get; internal set; }
     public int MarksPlaced { get; internal set; }
+    /// <summary>Slowa OCR poprawione pisownia z UIA / potwierdzone bez zmian.</summary>
+    public int OcrCorrected { get; internal set; }
+    public int OcrConfirmed { get; internal set; }
+    /// <summary>Kontrolki, ktorych OCR nie odczytal - tekst wstawiony z UIA.</summary>
+    public int ElementsAdded { get; internal set; }
+    /// <summary>Kontrolki z tekstem OCR niepodobnym do nazwy - zostal OCR.</summary>
+    public int ElementsKeptOcr { get; internal set; }
+    /// <summary>Kontrolki bez zadnego slowa OCR w ramce i bez wstawiania (SynthesizeUnread=false).</summary>
+    public int ElementsUnread { get; internal set; }
+    public int ControlsDecorated { get; internal set; }
     public int MarksDropped { get; internal set; }
 
     public override string ToString()
-        => $"lines {LinesPlaced} (moved {LinesMoved}, truncated {LinesTruncated}), clipped chars {CharsClipped}, marks {MarksPlaced} (dropped {MarksDropped})";
+        => $"lines {LinesPlaced} (moved {LinesMoved}, truncated {LinesTruncated}), clipped chars {CharsClipped}, marks {MarksPlaced} (dropped {MarksDropped}); " +
+           $"uia: corrected {OcrCorrected}, confirmed {OcrConfirmed}, added {ElementsAdded}, unread {ElementsUnread}, kept ocr {ElementsKeptOcr}, decorated {ControlsDecorated}";
 }

@@ -36,16 +36,49 @@ internal static class SelfTest
         Check(placed.Find("Cancel") is { Row: 44 } c && c.Column + 6 <= 160, $"'Cancel' near the right edge stays inside the grid ({placed.Find("Cancel")})");
         Check(placed.ToScreen(50, 21) == (606, 516), $"cell (50,21) -> pixel (606,516) (got {placed.ToScreen(50, 21)})");
 
+        // 3b. Klikniecie w tekst: punkt z prawdziwej ramki slowa, nie srodek komorki.
+        var exact = AsciiRenderer.Render(new ScreenSnapshot(1920, 1080, [new TextLine([new TextWord("Submit", 603, 497, 48, 13)])]),
+            new AsciiOptions { Columns = 160 });
+        var cp = exact.ClickPoint("Submit");
+        Check(cp is { } p1 && Math.Abs(p1.X - 627) <= 4 && p1.Y == 504, $"ClickPoint(\"Submit\") inside the word box at y=504 (got {cp})");
+
         // 4. Kolumny tabeli: duza przerwa miedzy slowami zostaje przerwa.
         var table = AsciiRenderer.Render(new ScreenSnapshot(1200, 600, [Line(("Name", 0, 100), ("Size", 600, 100))]),
             new AsciiOptions { Columns = 100 });
         Check(table.Find("Size") is { Column: 50 }, $"table column kept at col 50 (got {table.Find("Size")})");
 
-        // 5. Kolizja: dwie linie w tym samym wierszu nakladajace sie -> druga przesunieta o wiersz.
+        // 5. Kolizja: dwie linie w tym samym pasie, nakladajace sie w poziomie -> scalone w jedna, obie widoczne.
         var clash = AsciiRenderer.Render(new ScreenSnapshot(800, 480, [Line(("Hello world", 0, 100)), Line(("Again", 40, 102))]),
             new AsciiOptions { Columns = 40 });
-        Check(clash.Find("Hello") is not null && clash.Find("Again") is not null && clash.Stats.LinesMoved == 1,
-            $"overlapping lines both visible ({clash.Stats})");
+        Check(clash.Find("Hello") is not null && clash.Find("Again") is not null, $"overlapping lines both visible ({clash.Stats})");
+
+        // 5b. Kawalki jednej linii o innej wysokosci (OCR rozbil "Claude Code Max Claude" | "Code") -> jeden wiersz.
+        var pieces = AsciiRenderer.Render(new ScreenSnapshot(1000, 400,
+            [Line(("Claude", 100, 130), ("Max", 160, 130)), new TextLine([new TextWord("Code", 200, 137, 32, 14)])]),
+            new AsciiOptions { Columns = 100 });
+        Check(pieces.Find("Max") is { } mx && pieces.Find("Code") is { } cd && mx.Row == cd.Row, $"pieces of one line share a row ({pieces.Find("Max")}, {pieces.Find("Code")})");
+
+        // 5c. Wysoka linia (naglowek) nie wciaga malej linii obok do swojego wiersza.
+        var tallLine = new TextLine([new TextWord("Heading", 0, 100, 140, 60)]);
+        var small = AsciiRenderer.Render(new ScreenSnapshot(1000, 400, [tallLine, Line(("note", 500, 102))]), new AsciiOptions { Columns = 100 });
+        Check(small.Find("note") is { Row: 5 }, $"small line keeps its own row 5 (got {small.Find("note")})");
+
+        // 5d. Fuzja: OCR "AgentVirtua1Hand" w ramce kontrolki "AgentVirtualHand" -> pisownia z UIA.
+        var fused = AsciiRenderer.Render(new ScreenSnapshot(1000, 400, [Line(("AgentVirtua1Hand", 100, 100))], null, null,
+            [new ScreenElement(ElementRole.ListItem, "AgentVirtualHand", 90, 95, 300, 24)]), new AsciiOptions { Columns = 100 });
+        Check(fused.Find("AgentVirtualHand") is not null && fused.Stats.OcrCorrected == 1, $"OCR corrected by UIA ({fused.Stats})");
+
+        // 5e. Kontrolka bez tekstu OCR w ramce nie jest zmyslana (SynthesizeUnread=false domyslnie).
+        var ghost = AsciiRenderer.Render(new ScreenSnapshot(1000, 400, [], null, null,
+            [new ScreenElement(ElementRole.Button, "Copy", 90, 95, 60, 24)]), new AsciiOptions { Columns = 100 });
+        Check(ghost.Find("Copy") is null, "no hallucinated text for an unread control");
+
+        // 5f. Przycisk z tekstem dostaje nawiasy na krawedziach ramki, pole wyboru [x].
+        var controls = AsciiRenderer.Render(new ScreenSnapshot(1000, 400, [Line(("Save", 120, 105)), Line(("Remember", 330, 105))], null, null,
+            [new ScreenElement(ElementRole.Button, "Save", 90, 98, 100, 24), new ScreenElement(ElementRole.CheckBox, "Remember", 300, 98, 120, 24) { Checked = true }]),
+            new AsciiOptions { Columns = 100 });
+        Check(controls.Lines[5].Contains("[  Save  ]") || controls.Lines[5].Contains("[ Save"), $"button bracketed: '{controls.Lines[5].Trim()}'");
+        Check(controls.Lines[5].Contains("[x]"), $"checkbox shown as [x]: '{controls.Lines[5].Trim()}'");
 
         // 6. Slowa w linii nie zlepiaja sie, nawet gdy zaokraglenie daje te sama kolumne.
         var tight = AsciiRenderer.Render(new ScreenSnapshot(400, 200, [Line(("ab", 0, 10), ("cd", 18, 10))]),
@@ -69,7 +102,7 @@ internal static class SelfTest
         // 8. Znaczniki: [7] obok kontrolki.
         var marked = AsciiRenderer.Render(new ScreenSnapshot(800, 400, [Line(("Save", 400, 200))], null,
             [new ScreenMark("7", 380, 195, 60, 20)]), new AsciiOptions { Columns = 80 });
-        Check(marked.Find("[7]") is not null && marked.Find("Save") is not null, $"mark [7] placed ({marked.Stats})");
+        Check(marked.Find("#7") is not null && marked.Find("Save") is not null, $"mark #7 placed ({marked.Stats})");
 
         Console.WriteLine(_failed == 0 ? "ALL OK" : $"{_failed} FAILED");
         Console.WriteLine();

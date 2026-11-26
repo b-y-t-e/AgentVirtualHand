@@ -10,7 +10,7 @@ public sealed class AsciiScreen
     private readonly AsciiOptions _options;
 
     internal AsciiScreen(int screenWidth, int screenHeight, int columns, int rows, double cellWidth, double cellHeight,
-        char[,] cells, RenderStats stats, AsciiOptions options)
+        char[,] cells, IReadOnlyList<PlacedWord> words, RenderStats stats, AsciiOptions options)
     {
         ScreenWidth = screenWidth;
         ScreenHeight = screenHeight;
@@ -21,6 +21,7 @@ public sealed class AsciiScreen
         _cells = cells;
         Stats = stats;
         _options = options;
+        Words = words;
     }
 
     public int ScreenWidth { get; }
@@ -50,6 +51,41 @@ public sealed class AsciiScreen
     }
 
     /// <summary>Srodek komorki w pikselach ekranu.</summary>
+    /// <summary>Slowa na siatce z ich prawdziwymi ramkami (OCR/UIA) - do precyzyjnego klikania.</summary>
+    public IReadOnlyList<PlacedWord> Words { get; }
+
+    /// <summary>
+    /// Punkt do klikniecia dla komorki. Na tekscie: z prawdziwej ramki slowa (y = srodek slowa, x = proporcjonalnie
+    /// do pozycji litery w slowie) - dokladnosc co do piksela zamiast +-pol komorki. Poza tekstem: srodek komorki.
+    /// </summary>
+    public (int X, int Y) ClickPoint(int column, int row)
+    {
+        foreach (var w in Words)
+        {
+            if (w.Row != row || column < w.StartColumn || column >= w.EndColumn) continue;
+            var length = Math.Max(1, w.EndColumn - w.StartColumn);
+            var x = w.Source.X + (column - w.StartColumn + 0.5) / length * w.Source.Width;
+            return ((int)Math.Round(x), (int)Math.Round(w.Source.Y + w.Source.Height / 2));
+        }
+        return ToScreen(column, row);
+    }
+
+    /// <summary>Punkt klikniecia dla tekstu widocznego na siatce (n-te wystapienie), z prawdziwych ramek slow.</summary>
+    public (int X, int Y)? ClickPoint(string text, int occurrence = 0)
+    {
+        var lines = Lines;
+        for (var r = 0; r < lines.Count; r++)
+        {
+            var from = 0;
+            while ((from = lines[r].IndexOf(text, from, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                if (occurrence-- == 0) return ClickPoint(from + text.Length / 2, r);
+                from++;
+            }
+        }
+        return null;
+    }
+
     public (int X, int Y) ToScreen(int column, int row)
         => ((int)Math.Round((column + 0.5) * CellWidth), (int)Math.Round((row + 0.5) * CellHeight));
 
@@ -83,7 +119,7 @@ public sealed class AsciiScreen
 
         if (_options.Header)
             sb.Append(inv, $"# screen {ScreenWidth}x{ScreenHeight} px, grid {Columns}x{Rows}, cell {CellWidth:0.##}x{CellHeight:0.##} px; ")
-              .Append(inv, $"pixel of cell (col,row) = ((col+0.5)*{CellWidth:0.##}, (row+0.5)*{CellHeight:0.##})\n");
+              .Append(inv, $"pixel of cell (col,row) = ((col+0.5)*{CellWidth:0.##}, (row+0.5)*{CellHeight:0.##}) (ClickPoint snaps text cells to the exact word box)\n");
 
         if (_options.Ruler)
         {

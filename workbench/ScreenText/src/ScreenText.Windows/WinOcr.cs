@@ -56,6 +56,19 @@ public static class WinOcr
         return new BgraFrame(bitmap.PixelWidth, bitmap.PixelHeight, pixels);
     }
 
+    /// <summary>Zapis klatki do PNG (koder WIC przez WinRT).</summary>
+    public static async Task SavePngAsync(BgraFrame frame, string path)
+    {
+        using var memory = new global::Windows.Storage.Streams.InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, memory);
+        encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)frame.Width, (uint)frame.Height, 96, 96, frame.Pixels);
+        await encoder.FlushAsync();
+        var bytes = new byte[memory.Size];
+        memory.Seek(0);
+        await memory.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, global::Windows.Storage.Streams.InputStreamOptions.None);
+        await File.WriteAllBytesAsync(path, bytes);
+    }
+
     /// <summary>Skalowanie dwuliniowe (wystarczy do OCR; bez zaleznosci od SkiaSharp/System.Drawing).</summary>
     internal static BgraFrame Resize(BgraFrame src, double scale)
     {
@@ -81,22 +94,5 @@ public static class WinOcr
             }
         });
         return new BgraFrame(w, h, dst);
-    }
-}
-
-/// <summary>Jedno wywolanie: zrzut ekranu (albo plik) -> OCR -> siatka ASCII.</summary>
-public static class DesktopAscii
-{
-    public static async Task<AsciiScreen> CaptureAsync(AsciiOptions? options = null, string? language = null)
-        => await FromFrameAsync(ScreenGrabber.CapturePrimary(), options, language);
-
-    public static async Task<AsciiScreen> FromImageFileAsync(string path, AsciiOptions? options = null, string? language = null)
-        => await FromFrameAsync(await WinOcr.LoadImageAsync(path), options, language);
-
-    public static async Task<AsciiScreen> FromFrameAsync(BgraFrame frame, AsciiOptions? options = null, string? language = null,
-        IReadOnlyList<ScreenMark>? marks = null)
-    {
-        var lines = await WinOcr.RecognizeAsync(frame, language);
-        return AsciiRenderer.Render(new ScreenSnapshot(frame.Width, frame.Height, lines, frame.ToGray(), marks), options);
     }
 }
