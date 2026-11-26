@@ -8,7 +8,7 @@ AVH is an emergency remote-control tool. A **host** app runs on the machine to b
 exposes it over **Tailcat.Link** (no IP, no open port). A **client** connects and runs shell
 commands and file operations. There are two clients: a windowed hub and a text CLI.
 
-Three projects, one solution (`AgentVirtualHand.slnx`), .NET 10, Tailcat.Link **0.5.11** (NuGet):
+Three projects, one solution (`AgentVirtualHand.slnx`), .NET 10, Tailcat.Link **0.5.12** (NuGet):
 
 - `src/AgentVirtualHand` -> builds **`avh`** (host GUI, and `--headless` mode). Avalonia + Kestrel.
 - `src/AgentVirtualHand.Hub` -> builds **`avh-hub`** (windowed client, list of machines).
@@ -51,13 +51,10 @@ between releases: vpk builds delta packages from it.
 
 On Windows the publish folder also gets `msquic.dll` (from the package's `buildTransitive` targets).
 It must ship next to the exe; without it QUIC is missing and every session silently uses the relay.
-For win-x64, `build.py` and `deploy.py` replace it with our own build of MsQuic 2.6.4 + the IOCP leak fix
-(microsoft/msquic#6333, not in any release yet): the stock one keeps memory for every failed QUIC connection
-attempt, and the hub grew to ~75 GiB. The DLL is committed in `native/msquic/win-x64/` and
-`Directory.Build.targets` swaps it in on every self-contained win-x64 publish; `deploy.py` refuses to release an app
-whose `msquic.dll` is not that file. Sources: full clone `..\msquic` (branch `avh/v2.6.4`, pull/rebase-able);
-rebuild with `python tools/build_msquic.py` (needs git, CMake, VS 2022 C++ tools), see `native/msquic/README.md`.
-Drop all of this once an official MsQuic release contains the fix.
+Since Tailcat.Link 0.5.12 that DLL is the package's own msquic 2.6.4 + the IOCP leak fix (microsoft/msquic#6333),
+built against OpenSSL, so QUIC works on Windows 10 and 11; product version `2.6.4.0-tailcat`. The stock one leaked on
+every failed QUIC connection attempt (the hub grew to ~75 GiB). Do not add our own msquic.dll, `AppLocalMsQuic` or
+`Microsoft.Native.Quic.MsQuic.OpenSSL` - the package does all of it; `deploy.py` refuses a build without `-tailcat`.
 
 Always stop running processes before publishing (the exe locks its own file):
 `Get-Process avh,avh-hub,avh-link | Stop-Process -Force`.

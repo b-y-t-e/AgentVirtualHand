@@ -21,8 +21,6 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "tools"))
-import build_msquic  # noqa: E402  msquic.dll z poprawka wycieku pamieci
 
 # klucz -> (projekt, nazwa pliku wynikowego bez rozszerzenia, opis)
 APPS: dict[str, tuple[str, str, str]] = {
@@ -66,8 +64,6 @@ def publish(app: str, rid: str, out_dir: Path) -> Path:
         "-o", str(out_dir),
         "--nologo",
     ]
-    if rid == build_msquic.RID:
-        command.append(f"-p:AvhMsQuicPath={build_msquic.ensure_dll()}")
 
     print(f"  {app:<5} {project}")
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")

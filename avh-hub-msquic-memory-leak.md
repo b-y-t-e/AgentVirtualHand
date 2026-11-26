@@ -1,7 +1,7 @@
 # AVH Hub memory leak on Windows
 
 **Investigation date** 2026-11-26  
-**Status** Fixed in the build: every win-x64 publish (`build.py`, `deploy.py`) ships MsQuic 2.6.4 built with the Microsoft patch. Verified 2026-11-26 with a 2048-failure test (below). Not yet released.
+**Status** Fixed by Tailcat.Link 0.5.12, which ships its own msquic 2.6.4 + the Microsoft patch, built against OpenSSL (Windows 10 and 11), product version `2.6.4.0-tailcat`. All five apps use it since 2026-11-26. Not yet released.
 
 ## Impact on the running Hub
 
@@ -29,16 +29,16 @@ Private committed memory in an isolated loopback test after 64 cycles and a sett
 
 ## Build and deployment status
 
-- Sources: a full MsQuic clone in `..\msquic`, branch `avh/v2.6.4` = `v2.6.4` + cherry-pick of the PR #6333 commit (`cf4f25348`) + a build commit. `tools/build_msquic.py` builds the Schannel x64 DLL from it into `native/msquic/win-x64/msquic.dll`, which is committed in the repo. It turns off `/analyze`, whose false C28020 in `crypto_tls.c` fails the `/WX` build with VS 2022, and drops the checked-in PGO profile, which this linker rejects (LNK1268). Neither change touches the generated code paths. The DLL is unsigned.
-- `Directory.Build.targets`: on every self-contained win-x64 publish it puts that DLL (or `-p:AvhMsQuicPath=...`) beside the exe instead of the runtime's copy. `deploy.py` refuses to release an app whose `msquic.dll` differs from it.
-- Applies to every Windows app (hub, host, assist, assist-safe, link): they share the same MsQuic and `build.py` publishes them into one folder.
+- Tailcat.Link 0.5.12 carries `msquic.dll` (x64, x86, arm64) built from MsQuic `v2.6.4` with the PR #6333 commit cherry-picked, against OpenSSL, so one DLL gives QUIC on Windows 10 and 11. Its `buildTransitive` targets put it beside the exe, drop the runtime's copy and set `System.Net.Quic.AppLocalMsQuic`.
+- Our own interim build (Schannel, Windows 11 only: `native/msquic`, `tools/build_msquic.py`, `Directory.Build.targets`) was removed so it cannot overwrite the package's DLL.
+- Checked 2026-11-26: every win-x64 publish (hub, host, link, assist, assist-safe) has `msquic.dll` 2.6.4.0-tailcat beside the exe, and a running `avh-hub.exe` loads it. `deploy.py` refuses to release an app whose `msquic.dll` lacks the `-tailcat` version.
 
 ### Verification (2026-11-26, isolated loopback test, 2048 failed connections)
 
 | MsQuic | after 512 | after 1024 | after 2048 |
 | --- | ---: | ---: | ---: |
 | 2.5.12 runtime (what the Hub shipped) | 72.8 MiB | 109.5 MiB | 183.5 MiB |
-| 2.6.4 + patch | 37.5 MiB | 37.6 MiB | 37.9 MiB |
+| 2.6.4 + patch (Schannel, interim build) | 37.5 MiB | 37.6 MiB | 37.9 MiB |
 
 Both started at about 13.5 MiB. In the 512-failure run, official 2.6.4 and a local 2.6.4 build without the patch grew exactly like 2.5.12 (+58.6 MiB); only the patch removes the growth. The patched DLL completes real QUIC handshakes, and a published `avh.exe` loads it from beside the exe (2.6.4.0) and brings the link up.
 
