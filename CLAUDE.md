@@ -51,6 +51,13 @@ between releases: vpk builds delta packages from it.
 
 On Windows the publish folder also gets `msquic.dll` (from the package's `buildTransitive` targets).
 It must ship next to the exe; without it QUIC is missing and every session silently uses the relay.
+For win-x64, `build.py` and `deploy.py` replace it with our own build of MsQuic 2.6.4 + the IOCP leak fix
+(microsoft/msquic#6333, not in any release yet): the stock one keeps memory for every failed QUIC connection
+attempt, and the hub grew to ~75 GiB. The DLL is committed in `native/msquic/win-x64/` and
+`Directory.Build.targets` swaps it in on every self-contained win-x64 publish; `deploy.py` refuses to release an app
+whose `msquic.dll` is not that file. Sources: full clone `..\msquic` (branch `avh/v2.6.4`, pull/rebase-able);
+rebuild with `python tools/build_msquic.py` (needs git, CMake, VS 2022 C++ tools), see `native/msquic/README.md`.
+Drop all of this once an official MsQuic release contains the fix.
 
 Always stop running processes before publishing (the exe locks its own file):
 `Get-Process avh,avh-hub,avh-link | Stop-Process -Force`.

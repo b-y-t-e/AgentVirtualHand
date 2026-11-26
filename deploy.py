@@ -35,6 +35,8 @@ from ftplib import FTP, error_perm
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "tools"))
+import build_msquic  # noqa: E402  msquic.dll z poprawka wycieku pamieci
 FTP_DIR = "/greysource.eu/wwwroot/avh"
 URL = "https://greysource.eu/avh/"
 
@@ -98,18 +100,24 @@ def run(command: list[str], **kwargs) -> None:
 def publish(app: App, out: Path) -> None:
     if out.exists():
         shutil.rmtree(out)
+    msquic = build_msquic.ensure_dll()
     run([
         "dotnet", "publish", str(ROOT / app.project),
         "-c", "Release", "-r", RID, "--self-contained", "true",
         "-p:PublishSingleFile=true",
         "-p:DebugType=none",
+        f"-p:AvhMsQuicPath={msquic}",
         "-o", str(out), "--nologo", "-v", "q",
     ])
     for pdb in out.glob("*.pdb"):
         pdb.unlink()
     # Bez msquic.dll obok exe nie ma QUIC i kazda sesja idzie po cichu przez relay (CLAUDE.md).
-    if not (out / "msquic.dll").exists():
+    shipped = out / "msquic.dll"
+    if not shipped.exists():
         raise SystemExit(f"Brak msquic.dll w {out} - nie wydajemy {app.title} bez niego")
+    # Ta z runtime .NET gubi pamiec przy kazdej nieudanej probie polaczenia (tools/build_msquic.py).
+    if shipped.read_bytes() != msquic.read_bytes():
+        raise SystemExit(f"{shipped} to nie msquic.dll z poprawka wycieku - nie wydajemy {app.title} z nia")
 
 
 def pack_portable(app: App, source: Path, v: str) -> Path:

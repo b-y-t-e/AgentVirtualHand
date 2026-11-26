@@ -1,7 +1,7 @@
 # AVH Hub memory leak on Windows
 
 **Investigation date** 2026-11-26  
-**Status** A Windows x64 build with the MsQuic backport is staged locally. The isolated memory test passed. A longer test on real AVH sessions and deployment remain pending.
+**Status** Fixed in the build: every win-x64 publish (`build.py`, `deploy.py`) ships MsQuic 2.6.4 built with the Microsoft patch. Verified 2026-11-26 with a 2048-failure test (below). Not yet released.
 
 ## Impact on the running Hub
 
@@ -29,9 +29,20 @@ Private committed memory in an isolated loopback test after 64 cycles and a sett
 
 ## Build and deployment status
 
-- [Build script](../tools/build-hub-msquic.ps1) builds MsQuic 2.6.4 with the Microsoft patch for Windows x64. The resulting DLL is unsigned.
-- [Hub project](../src/AgentVirtualHand.Hub/AgentVirtualHand.Hub.csproj) accepts `HubMsQuicPath` for a self-contained Windows x64 single-file publish. With this property set, the output includes the supplied DLL beside the executable and configures the runtime to load the app-local MsQuic.
-- The patched build was produced in a separate output directory. The installed Hub still used the original DLL at the last check.
+- Sources: a full MsQuic clone in `..\msquic`, branch `avh/v2.6.4` = `v2.6.4` + cherry-pick of the PR #6333 commit (`cf4f25348`) + a build commit. `tools/build_msquic.py` builds the Schannel x64 DLL from it into `native/msquic/win-x64/msquic.dll`, which is committed in the repo. It turns off `/analyze`, whose false C28020 in `crypto_tls.c` fails the `/WX` build with VS 2022, and drops the checked-in PGO profile, which this linker rejects (LNK1268). Neither change touches the generated code paths. The DLL is unsigned.
+- `Directory.Build.targets`: on every self-contained win-x64 publish it puts that DLL (or `-p:AvhMsQuicPath=...`) beside the exe instead of the runtime's copy. `deploy.py` refuses to release an app whose `msquic.dll` differs from it.
+- Applies to every Windows app (hub, host, assist, assist-safe, link): they share the same MsQuic and `build.py` publishes them into one folder.
+
+### Verification (2026-11-26, isolated loopback test, 2048 failed connections)
+
+| MsQuic | after 512 | after 1024 | after 2048 |
+| --- | ---: | ---: | ---: |
+| 2.5.12 runtime (what the Hub shipped) | 72.8 MiB | 109.5 MiB | 183.5 MiB |
+| 2.6.4 + patch | 37.5 MiB | 37.6 MiB | 37.9 MiB |
+
+Both started at about 13.5 MiB. In the 512-failure run, official 2.6.4 and a local 2.6.4 build without the patch grew exactly like 2.5.12 (+58.6 MiB); only the patch removes the growth. The patched DLL completes real QUIC handshakes, and a published `avh.exe` loads it from beside the exe (2.6.4.0) and brings the link up.
+
+Still to do: release the build, then watch the installed Hub's private commit over a day of real use.
 
 ## Local evidence
 
