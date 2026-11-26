@@ -16,7 +16,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var updates = new AppUpdates("assist");
+            var updates = new AppUpdates(Safety.AssistEdition.UpdateChannel);
             var assist = new AssistViewModel();
             assist.AttachUpdates(updates);
             desktop.MainWindow = new AssistWindow

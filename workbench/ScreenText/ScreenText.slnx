@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/ScreenText/ScreenText.csproj" />
+  <Project Path="src/ScreenText.Windows/ScreenText.Windows.csproj" />
+  <Project Path="demo/ScreenText.Demo/ScreenText.Demo.csproj" />
+</Solution>

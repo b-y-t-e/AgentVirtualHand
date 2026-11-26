@@ -53,6 +53,9 @@ public sealed class LinkHost : IAsyncDisposable
     /// <summary>Port lokalnego serwera HTTP, do którego przekazujemy żądania z linku.</summary>
     public int LoopbackPort { get; set; } = 8787;
 
+    /// <summary>Bramka zmian - upload strumieniem omija loopback, wiec sprawdza ja sam (jak sesje).</summary>
+    public IChangeGate? Changes { get; set; }
+
     public IReadOnlyList<PeerInfo> Peers => _host is null
         ? []
         : _host.Peers.Select(Describe).ToList();
@@ -204,7 +207,14 @@ public sealed class LinkHost : IAsyncDisposable
         var envelope = LinkWire.ReadRequest(request.Metadata);
 
         if (LinkFileRoutes.IsUpload(envelope))
-            return await _files.ReceiveUploadAsync(peer, session, envelope, request, ct).ConfigureAwait(false);
+        {
+            if (!Changes.Allows())
+            {
+                Audit?.Invoke("deny", $"{Name(peer)}: 403 read-only upload");
+                return LinkWire.Response(ChangeGates.ReadOnlyResponse(Changes!.DeniedMessage));
+            }
+            return await _files.ReceiveUploadAsync(peer, session, envelope, request, Changes, ct).ConfigureAwait(false);
+        }
         if (LinkFileRoutes.IsDownload(envelope))
             return _files.SendDownload(peer, session, envelope);
 

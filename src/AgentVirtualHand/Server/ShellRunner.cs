@@ -93,6 +93,9 @@ public sealed class ShellRunner
     /// <summary>Polecenia procesow w tle, po id - ich pliki skryptow trzeba skasowac takze przy zamykaniu hosta.</summary>
     private readonly ConcurrentDictionary<string, PreparedCommand> _backgroundCommands = new();
 
+    /// <summary>Procesy biegnacych wlasnie exec synchronicznych - KillAll zatrzymuje takze je.</summary>
+    private readonly ConcurrentDictionary<Process, byte> _syncProcesses = new();
+
     /// <summary>Ile KillAll czeka na zabity proces, zeby powloka puscila plik skryptu przed jego skasowaniem.</summary>
     private static readonly TimeSpan KilledProcessExitWait = TimeSpan.FromSeconds(2);
 
@@ -102,12 +105,16 @@ public sealed class ShellRunner
 
     public IReadOnlyCollection<ManagedProcess> Processes => _processes.Values.ToArray();
 
-    /// <summary>Uruchamia polecenie i czeka na wynik; przejmuje <paramref name="command"/> i zwalnia go po zakonczeniu.</summary>
+    /// <summary>
+    /// Uruchamia polecenie i czeka na wynik; przejmuje <paramref name="command"/> i zwalnia go po zakonczeniu.
+    /// Z bramka <paramref name="changes"/> proces rusza tylko, gdy jest otwarta (inaczej <see cref="ChangesClosedException"/>).
+    /// </summary>
     public async Task<ExecResult> RunAsync(
         PreparedCommand command,
         string? workingDirectory,
         int timeoutSeconds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IChangeGate? changes = null)
     {
         using var ownedCommand = command;
         var cwd = ResolveWorkingDirectory(workingDirectory);
@@ -119,7 +126,7 @@ public sealed class ShellRunner
         var stdout = new BoundedOutput(ExecLimits.MaxOutputCharsPerStream);
         var stderr = new BoundedOutput(ExecLimits.MaxOutputCharsPerStream);
 
-        process.Start();
+        StartTracked(process, changes);
         var output = PumpOutputLines(process, stdout, stderr);
 
         var timedOut = false;
@@ -134,6 +141,10 @@ public sealed class ShellRunner
         {
             timedOut = true;
             TryKill(process);
+        }
+        finally
+        {
+            _syncProcesses.TryRemove(process, out _);
         }
 
         await WaitForOutputAsync(output);
@@ -158,13 +169,36 @@ public sealed class ShellRunner
             WorkingDirectory: cwd);
     }
 
-    /// <summary>Startuje proces w tle; przejmuje <paramref name="command"/> i zwalnia go, gdy proces sie zakonczy.</summary>
-    public ManagedProcess Start(PreparedCommand command, string? workingDirectory)
+    /// <summary>
+    /// Sprawdzenie bramki, start i zapis procesu sa pod tym samym zamkiem co <see cref="KillAll"/>: zamkniecie
+    /// bramki i KillAll po nim nie moga minac sie z procesem, ktory wlasnie rusza.
+    /// </summary>
+    private void StartTracked(Process process, IChangeGate? changes)
+    {
+        lock (_processLock)
+        {
+            EnsureChangesAllowed(changes);
+            process.Start();
+            _syncProcesses[process] = 0;
+        }
+    }
+
+    private static void EnsureChangesAllowed(IChangeGate? changes)
+    {
+        if (!changes.Allows()) throw new ChangesClosedException(changes!.DeniedMessage);
+    }
+
+    /// <summary>
+    /// Startuje proces w tle; przejmuje <paramref name="command"/> i zwalnia go, gdy proces sie zakonczy.
+    /// Z bramka <paramref name="changes"/> proces rusza tylko, gdy jest otwarta (inaczej <see cref="ChangesClosedException"/>).
+    /// </summary>
+    public ManagedProcess Start(PreparedCommand command, string? workingDirectory, IChangeGate? changes = null)
     {
         try
         {
             lock (_processLock)
             {
+                EnsureChangesAllowed(changes);
                 return StartManaged(command, workingDirectory);
             }
         }
@@ -297,11 +331,18 @@ public sealed class ShellRunner
         return true;
     }
 
-    /// <summary>Zabija procesy w tle i od razu kasuje ich skrypty - kontynuacja po Exited moze nie zdazyc przed koncem hosta.</summary>
+    /// <summary>
+    /// Zabija procesy w tle (i od razu kasuje ich skrypty - kontynuacja po Exited moze nie zdazyc przed koncem
+    /// hosta) oraz biegnace exec synchroniczne - te oddaja wtedy wynik z tym, co zdazyly wypisac.
+    /// Katalogu skryptow nie rusza: host dziala dalej, a inne polecenia (np. diagnostyka) moga z niego wlasnie korzystac.
+    /// </summary>
     public void KillAll()
     {
         lock (_processLock)
         {
+            foreach (var process in _syncProcesses.Keys)
+                TryKill(process);
+
             foreach (var managed in _processes.Values)
             {
                 TryKill(managed.Process);
@@ -311,7 +352,6 @@ public sealed class ShellRunner
             }
             _processes.Clear();
             _completed.Clear();
-            PreparedCommand.DeleteScriptDirectory();
         }
     }
 

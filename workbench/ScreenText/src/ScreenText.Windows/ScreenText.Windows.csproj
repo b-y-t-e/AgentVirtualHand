@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Zrodla dla Windows: zrzut GDI + wbudowany OCR (Windows.Media.Ocr) wolany bezposrednio przez CsWinRT. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ScreenText\ScreenText.csproj" />
+  </ItemGroup>
+</Project>

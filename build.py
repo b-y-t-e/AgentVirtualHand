@@ -42,7 +42,12 @@ APPS: dict[str, tuple[str, str, str]] = {
     "assist": (
         "src/AgentVirtualHand.Assist",
         "avh-assist",
-        "minimalny ekran pomocy: kod od razu, dostep na czas dzialania",
+        "minimalny ekran pomocy: kod od razu, tylko odczyt, zmiany po zaznaczeniu checkboxa",
+    ),
+    "assist-safe": (
+        "src/AgentVirtualHand.Assist.Safe",
+        "avh-assist-safe",
+        "jak assist, ale tylko odczyt zawsze - bez zmian i bez sterowania",
     ),
 }
 

@@ -10,7 +10,12 @@ internal sealed class StreamedFileTransfers(SessionManager sessions, Action<stri
 {
     private const int MaxNoteLength = 160;
 
-    public async Task<LinkContent> ReceiveUploadAsync(ILinkPeer peer, RemoteSession session, LinkRequest envelope, IncomingTransfer request, CancellationToken ct)
+    /// <summary>
+    /// Upload trwa tylko, dopoki trwa sesja i bramka zmian jest otwarta: odznaczenie "Allow changes" albo
+    /// koniec jej czasu zatrzymuje transfer, a cel zostaje nietkniety.
+    /// </summary>
+    public async Task<LinkContent> ReceiveUploadAsync(ILinkPeer peer, RemoteSession session, LinkRequest envelope, IncomingTransfer request,
+        IChangeGate? changes, CancellationToken ct)
     {
         if (LinkQuery.FilePath(envelope.Query) is not { } path)
             return MissingPath();
@@ -26,13 +31,19 @@ internal sealed class StreamedFileTransfers(SessionManager sessions, Action<stri
         var partial = PartialUploadPath(full);
         try
         {
-            await using (var file = BindToSession(File.Create(partial), peer, session, $"upload {full}"))
+            var operation = $"upload {full}";
+            await using (var file = BindToSession(File.Create(partial), peer, session, operation, changes))
                 await request.CopyToAsync(file, null, ct).ConfigureAwait(false);
+            EnsureChangesAllowed(changes, peer, operation);
             File.Move(partial, full, overwrite: true);
         }
         catch (AccessClosedException ex)
         {
             return LinkWire.Response(LinkResponse.Error(401, ex.Message));
+        }
+        catch (ChangesClosedException ex)
+        {
+            return LinkWire.Response(ChangeGates.ReadOnlyResponse(ex.Message));
         }
         finally
         {
@@ -81,22 +92,36 @@ internal sealed class StreamedFileTransfers(SessionManager sessions, Action<stri
     /// Transfer trwa tylko w obrębie sesji, w której ruszył: odcięcie i ponowne nadanie dostępu daje nowy token,
     /// więc stary transfer staje, zamiast ciągnąć się na nowym nadaniu. Download wysyła biblioteka już po
     /// zwróceniu odpowiedzi, więc wpis o zatrzymaniu robimy w chwili wykrycia, nie w catch wokół kopiowania.
+    /// Z bramką zmian (upload) transfer staje też, gdy ona się zamknie.
     /// </summary>
-    private SessionBoundStream BindToSession(Stream file, ILinkPeer peer, RemoteSession session, string operation)
+    private SessionBoundStream BindToSession(Stream file, ILinkPeer peer, RemoteSession session, string operation,
+        IChangeGate? changes = null)
     {
         var stopReported = false;
-        return new SessionBoundStream(file, IsSessionOpen, clock);
+        return new SessionBoundStream(file, IsTransferAllowed, clock);
 
-        bool IsSessionOpen()
+        bool IsTransferAllowed()
         {
-            if (sessions.ForPeer(session.PeerKey)?.Token == session.Token) return true;
-            if (!stopReported)
+            if (sessions.ForPeer(session.PeerKey)?.Token != session.Token)
             {
-                stopReported = true;
-                audit("deny", $"{LinkHost.Name(peer)}: {operation} stopped - access closed");
+                if (!stopReported)
+                {
+                    stopReported = true;
+                    audit("deny", $"{LinkHost.Name(peer)}: {operation} stopped - access closed");
+                }
+                return false;
             }
-            return false;
+            EnsureChangesAllowed(changes, peer, operation);
+            return true;
         }
+    }
+
+    /// <summary>Rzuca <see cref="ChangesClosedException"/> (z wpisem w audycie), gdy bramka zmian jest zamknięta.</summary>
+    private void EnsureChangesAllowed(IChangeGate? changes, ILinkPeer peer, string operation)
+    {
+        if (changes.Allows()) return;
+        audit("deny", $"{LinkHost.Name(peer)}: {operation} stopped - changes turned off");
+        throw new ChangesClosedException(changes!.DeniedMessage);
     }
 
     private void AuditOperation(ILinkPeer peer, LinkRequest envelope, string operation)

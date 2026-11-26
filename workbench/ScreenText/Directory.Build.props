@@ -1,0 +1,8 @@
+<Project>
+  <!-- Workbench: odciety od Directory.Build.props z korzenia repo (wersja AVH nie dotyczy). -->
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+</Project>

@@ -149,6 +149,9 @@ p { margin: 0; }
 .app-hub { border-top-color: var(--hub); }
 .app-assist { border-top-color: var(--assist); }
 .app header p { color: var(--soft); font-size: 15px; }
+.app > p { color: var(--soft); font-size: 14px; margin: 14px 0 0; }
+.app h4 { margin: 22px 0 4px; color: var(--text); font-size: 15px; font-weight: 600; }
+.app h4 + p { margin-top: 0; }
 .app:target { box-shadow: 0 0 0 1px var(--line), 0 0 0 4px rgba(255, 255, 255, 0.04); }
 
 .files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }

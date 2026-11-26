@@ -14,6 +14,9 @@ Three projects, one solution (`AgentVirtualHand.slnx`), .NET 10, Tailcat.Link **
 - `src/AgentVirtualHand.Hub` -> builds **`avh-hub`** (windowed client, list of machines).
 - `src/AgentVirtualHand.Link` -> builds **`avh-link`** (text client for one machine).
 - `src/AgentVirtualHand.Assist` -> builds **`avh-assist`** (minimal support screen). Avalonia + Kestrel.
+- `src/AgentVirtualHand.Assist.Safe` -> builds **`avh-assist-safe`**: no sources of its own, links every
+  Assist file and defines `ASSIST_SAFE` (always read-only). **Edit the Assist originals.** A new folder of
+  `.cs` files in Assist must also be added to its `<Compile Include>` list.
 
 Some files live in the host project and are linked into the clients via `<Compile Include>` /
 `<AvaloniaResource Include>`. **Edit the original, not a copy**:
@@ -100,7 +103,33 @@ Always stop running processes before publishing (the exe locks its own file):
   `SingleInstance.cs`, using the same `"avh-host"` mutex so host and assist never run at once -
   they share the Tailcat pairing file). It starts the link itself, keeps a valid invite code up,
   auto-admits every peer for the app's lifetime (`SessionManager.SessionDuration` set huge), and
-  shows only the code (with a Copy button) and a connected count - no password, no settings.
+  shows the code (with a Copy button) and a connected count. On Windows it also shows screen-view
+  and input-control consent checkboxes, a desktop activity indicator, and recent desktop operations.
+- **Screen + UI control** (`src/AgentVirtualHand.Assist/Desktop/`, Windows only): `DesktopApi` adds
+  `/api/screen/*` and `/api/ui/*` through `RemoteHttpServer.ExtraEndpoints` (+ `ExtraHelp` for
+  `/api/help`), so they sit behind the same `AuthFilter`. Consent is `DesktopAccess`, set **only** by the
+  two checkboxes in the assist window (view; control needs view), in memory, off after restart - never
+  add an endpoint or env var that turns it on. UI Automation (`UiTree`, COM via
+  `Interop.UIAutomationClient`) gives refs `[N]` for actions; GDI capture + SkiaSharp for shots;
+  `SendInput` for mouse/keys; OCR = built-in `Windows.Media.Ocr` driven through Windows PowerShell 5.1
+  (no extra libraries). `x`/`y` in actions are pixels of the caller's last shot (`ShotFrame`, per peer).
+  Every read and action goes to `Audit` and to the activity list in the window; typed text is logged
+  only as a length. UIA is created lazily on a request (MTA) thread, never on the UI thread.
+  Minimal-API handlers taking only `HttpContext` must be cast to `Delegate` or the `IResult` is dropped
+  (ASP0016). Bodies are parsed regardless of Content-Type (`curl -d` sends form-urlencoded).
+- **Read-only mode** (`Server/ChangeGate.cs`, `Assist/Safety/`, `Assist/Diagnostics/`): `RemoteHttpServer.Changes`
+  and `LinkHost.Changes` take an `IChangeGate`; when closed, `exec`, `exec/start`, stdin and `fs/write|upload|
+  mkdir|delete|move` (and the streamed upload, which skips loopback) answer `403 {readOnly:true}`. No gate =
+  always open (plain host). In avh-assist the gate is `ChangeAccess`, opened **only** by the "Allow changes"
+  checkbox (15 min / 1 h / 4 h / until unticked, `TimeProvider`-driven); unticking or expiry also
+  `KillAll`s. avh-assist-safe can never open it and hides mouse/keyboard control. Reads stay open:
+  `fs/list|read|download`, `/api/diag/*` (fixed PowerShell 5.1 scripts in `DiagTools`; arguments are
+  validated and reach the script only as base64 JSON - never splice them into script text) and
+  `/api/sql/query` (`SqlReadGuard` allow-list + a transaction that is always rolled back + a
+  `CURRENT_TRANSACTION_ID()` check). New diag tools must only read. Never add an endpoint or env var that
+  opens the gate. Assist editions set `InvariantGlobalization=false` - SqlClient throws in invariant mode.
+  avh-assist-safe has its own update channel (`assist-safe`) and startup entry (`AssistEdition`): it must
+  never update into the full edition.
 - **Self-wipe** (`SelfWipe`): if env var `AVH_ASSIST_WIPEWORD` is set, typing that word in the window
   cuts everyone off, stops the link, closes, and deletes the running `avh-assist.exe` + the adjacent
   `msquic.dll` (and the folder if empty). A detached `cmd`/`sh` waits for the process to exit (the
@@ -109,11 +138,13 @@ Always stop running processes before publishing (the exe locks its own file):
 
 ## Security rules - do not regress
 
+- In avh-assist anything that changes the machine goes through the change gate; read-only tools and SQL
+  must stay read-only (check with the throwaway checks: guard cases, gate timing, 403s, every diag tool).
 - Every host endpoint except `/api/status` goes through `AuthFilter`; anything that skips loopback
   (streamed transfers) must check the session itself and stop when it ends.
 - HTTP servers bind to `127.0.0.1` only.
 - Anything that changes the machine (exec, script, fs write/upload/delete/move) must show up in
-  the audit log. Known gaps today: stdin, fs read/list/mkdir, downloads over the legacy path.
+  the audit log. Known gaps today: stdin, fs mkdir.
 - **Cut off all**, **Stop link**, closing the window and headless Ctrl+C kill all processes;
   single-machine Cut off and session expiry do not (processes are not tied to a session).
 - Hub tokens are stored in plain text in `connections.json` - do not spread them further (logs,

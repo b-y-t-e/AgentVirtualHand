@@ -4,12 +4,22 @@
         x:Class="AgentVirtualHand.Assist.Views.AssistWindow"
         x:DataType="vm:AssistViewModel"
         Icon="/Assets/avh-assist.ico"
-        Title="Support"
+        Title="{Binding WindowTitle}"
         Width="440" SizeToContent="Height" MinHeight="320"
         CanResize="False"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource Bg}"
         FontFamily="Cascadia Mono, Consolas, monospace">
+
+  <Window.Styles>
+    <Style Selector="TextBlock.desktopStatus">
+      <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+    </Style>
+    <Style Selector="TextBlock.desktopStatus.live">
+      <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </Window.Styles>
 
   <StackPanel Margin="36" Spacing="18" VerticalAlignment="Center">
 
@@ -36,6 +46,44 @@
       <TextBlock Text="{Binding ConnectedText}" FontSize="12.5"
                  Foreground="{DynamicResource Muted}" VerticalAlignment="Center" />
     </StackPanel>
+
+    <!-- Zmiany (exec, zapis plikow): domyslnie tylko odczyt. W avh-assist-safe tylko napis. -->
+    <Border Background="{DynamicResource Raised}" CornerRadius="8" Padding="14,10">
+      <StackPanel Spacing="6">
+        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanAllowChanges}">
+          <CheckBox Content="Allow changes" IsChecked="{Binding ChangesAllowed, Mode=TwoWay}" VerticalAlignment="Center"
+                    ToolTip.Tip="The helper can run commands and change files on this computer. Untick to stop it at once - anything still running is stopped." />
+          <ComboBox ItemsSource="{Binding DurationChoices}" SelectedItem="{Binding ChangeDuration, Mode=TwoWay}"
+                    IsEnabled="{Binding CanPickDuration}" VerticalAlignment="Center" MinWidth="150" />
+        </StackPanel>
+        <TextBlock Text="{Binding ChangesStatus}" FontSize="12" TextWrapping="Wrap"
+                   Classes="desktopStatus" Classes.live="{Binding ChangesAllowed}" />
+      </StackPanel>
+    </Border>
+
+    <!-- Pulpit: zgoda tylko stad, po restarcie wylaczona. Sterowanie wymaga podgladu. -->
+    <Border Background="{DynamicResource Raised}" CornerRadius="8" Padding="14,10"
+            IsVisible="{Binding CanShareScreen}">
+      <StackPanel Spacing="6">
+        <CheckBox Content="Allow screen view" IsChecked="{Binding ScreenView, Mode=TwoWay}"
+                  ToolTip.Tip="The helper can see your screen, windows and their controls." />
+        <CheckBox Content="Allow mouse &amp; keyboard control" IsChecked="{Binding ScreenControl, Mode=TwoWay}"
+                  IsEnabled="{Binding ScreenView}" IsVisible="{Binding CanControlScreen}"
+                  ToolTip.Tip="The helper can click and type on this computer. Untick to stop it at once." />
+        <TextBlock Text="{Binding DesktopStatus}" FontSize="12" TextWrapping="Wrap"
+                   IsVisible="{Binding ScreenView}"
+                   Classes="desktopStatus"
+                   Classes.live="{Binding DesktopLive}" />
+        <ItemsControl ItemsSource="{Binding DesktopLog}" IsVisible="{Binding HasDesktopLog}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="x:String">
+              <TextBlock Text="{Binding}" FontSize="11" TextTrimming="CharacterEllipsis"
+                         Foreground="{DynamicResource Muted}" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </Border>
 
     <CheckBox Content="Start with Windows" IsChecked="{Binding AutostartEnabled, Mode=TwoWay}"
               IsVisible="{Binding CanAutostart}" HorizontalAlignment="Center" />

@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -47,6 +48,23 @@ public sealed class RemoteHttpServer : IAsyncDisposable
     public int Port { get; private set; }
 
     public event Action<string, string>? Audit;
+
+    /// <summary>
+    /// Dodatkowe endpointy aplikacji (np. pulpit w avh-assist) w grupie /api - za tym samym AuthFilter.
+    /// Ustawiane przed <see cref="StartAsync"/>.
+    /// </summary>
+    public Action<RouteGroupBuilder>? ExtraEndpoints { get; init; }
+
+    /// <summary>Dodatkowa sekcja /api/help opisujaca <see cref="ExtraEndpoints"/>.</summary>
+    public Func<string>? ExtraHelp { get; init; }
+
+    /// <summary>
+    /// Bramka zmian (avh-assist): gdy zamknieta, exec i zapis plikow dostaja 403. Brak = zawsze wolno.
+    /// </summary>
+    public IChangeGate? Changes { get; init; }
+
+    /// <summary>Wpis do logu audytu z kodu spoza serwera (np. akcje na pulpicie).</summary>
+    public void ReportAudit(string kind, string text) => Audit?.Invoke(kind, text);
 
     /// <summary>
     /// Wewnetrzna szyna HTTP na 127.0.0.1. Port wybiera system (port 0), bo z zewnatrz
@@ -101,6 +119,7 @@ public sealed class RemoteHttpServer : IAsyncDisposable
         var app = _app;
         _app = null;
         _shell.KillAll();
+        PreparedCommand.DeleteScriptDirectory();
         await app.StopAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
         await app.DisposeAsync().ConfigureAwait(false);
         Audit?.Invoke("server", "Serwer zatrzymany");
@@ -121,7 +140,7 @@ public sealed class RemoteHttpServer : IAsyncDisposable
 
         var api = app.MapGroup("/api").AddEndpointFilter(AuthFilter);
 
-        api.MapGet("/help", () => Results.Text(HelpText.Markdown(), "text/markdown; charset=utf-8"));
+        api.MapGet("/help", () => Results.Text(HelpText.Markdown() + (ExtraHelp?.Invoke() ?? ""), "text/markdown; charset=utf-8"));
 
         api.MapGet("/session", (HttpContext ctx) =>
         {
@@ -146,32 +165,48 @@ public sealed class RemoteHttpServer : IAsyncDisposable
 
         api.MapPost("/exec", async (HttpContext ctx) =>
         {
+            if (ChangeDenied(ctx) is { } denied) return denied;
             var (request, jsonError) = await ReadJsonAsync<ExecRequest>(ctx);
             if (jsonError is not null) return jsonError;
             var (command, error) = PrepareCommand(request);
             if (command is null) return error!;
 
             Audit?.Invoke("exec", Trim(command.AuditText));
-            // Dluzszy synchroniczny exec i tak nie wrocilby przez link, a proces zostalby poza /exec/{id}/kill.
-            var result = await _shell.RunAsync(
-                command,
-                request!.Cwd,
-                SyncExecTimeoutSeconds(request.TimeoutSeconds),
-                ctx.RequestAborted);
-
-            return Results.Json(result, Json);
+            try
+            {
+                // Dluzszy synchroniczny exec i tak nie wrocilby przez link, a proces zostalby poza /exec/{id}/kill.
+                var result = await _shell.RunAsync(
+                    command,
+                    request!.Cwd,
+                    SyncExecTimeoutSeconds(request.TimeoutSeconds),
+                    ctx.RequestAborted,
+                    Changes);
+                return Results.Json(result, Json);
+            }
+            catch (ChangesClosedException ex)
+            {
+                return ReadOnlyDenied(ctx, ex.Message);
+            }
         });
 
         api.MapPost("/exec/start", async (HttpContext ctx) =>
         {
+            if (ChangeDenied(ctx) is { } denied) return denied;
             var (request, jsonError) = await ReadJsonAsync<ExecRequest>(ctx);
             if (jsonError is not null) return jsonError;
             var (command, error) = PrepareCommand(request);
             if (command is null) return error!;
 
             Audit?.Invoke("exec", "[bg] " + Trim(command.AuditText));
-            var managed = _shell.Start(command, request!.Cwd);
-            return Results.Json(new { id = managed.Id, startedAt = managed.StartedAt, cwd = managed.WorkingDirectory }, Json);
+            try
+            {
+                var managed = _shell.Start(command, request!.Cwd, Changes);
+                return Results.Json(new { id = managed.Id, startedAt = managed.StartedAt, cwd = managed.WorkingDirectory }, Json);
+            }
+            catch (ChangesClosedException ex)
+            {
+                return ReadOnlyDenied(ctx, ex.Message);
+            }
         });
 
         api.MapGet("/exec/{id}", async (HttpContext ctx, string id, int? outOffset, int? errOffset, int? wait) =>
@@ -207,6 +242,7 @@ public sealed class RemoteHttpServer : IAsyncDisposable
 
         api.MapPost("/exec/{id}/stdin", async (string id, HttpContext ctx) =>
         {
+            if (ChangeDenied(ctx) is { } denied) return denied;
             var managed = _shell.Get(id);
             if (managed is null) return Results.Json(new { error = "Process not found." }, Json, statusCode: 404);
 
@@ -224,9 +260,10 @@ public sealed class RemoteHttpServer : IAsyncDisposable
 
         api.MapGet("/fs/list", (string path) =>
         {
-            var full = Path.GetFullPath(path);
+            var (full, pathError) = ResolveAuditedPath("list", path);
+            if (full is null) return pathError!;
             if (!Directory.Exists(full))
-                return Results.Json(new { error = "Katalog nie istnieje: " + full }, Json, statusCode: 404);
+                return Results.Json(new { error = "Folder does not exist: " + full }, Json, statusCode: 404);
 
             var dir = new DirectoryInfo(full);
             return Results.Json(new
@@ -240,13 +277,15 @@ public sealed class RemoteHttpServer : IAsyncDisposable
 
         api.MapGet("/fs/read", async (string path, int? maxBytes) =>
         {
-            if (!File.Exists(path))
-                return Results.Json(new { error = "Plik nie istnieje: " + path }, Json, statusCode: 404);
+            var (full, pathError) = ResolveAuditedPath("read", path);
+            if (full is null) return pathError!;
+            if (!File.Exists(full))
+                return Results.Json(new { error = "File does not exist: " + path }, Json, statusCode: 404);
 
             var limit = Math.Clamp(maxBytes ?? 1_000_000, 1, 20_000_000);
-            var info = new FileInfo(path);
+            var info = new FileInfo(full);
             var buffer = new byte[Math.Min(limit, info.Length)];
-            await using (var stream = File.OpenRead(path))
+            await using (var stream = File.OpenRead(full))
                 _ = await stream.ReadAsync(buffer);
 
             // Lagodnie: plik bez BOM czytamy jako UTF-8 z U+FFFD zamiast odrzucac (np. UTF-16 z ">" w PowerShell 5.1 ma BOM).
@@ -262,14 +301,19 @@ public sealed class RemoteHttpServer : IAsyncDisposable
         });
 
         api.MapGet("/fs/download", (string path) =>
-            File.Exists(path)
-                ? Results.File(Path.GetFullPath(path), "application/octet-stream", Path.GetFileName(path))
-                : Results.Json(new { error = "Plik nie istnieje: " + path }, Json, statusCode: 404));
+        {
+            var (full, pathError) = ResolveAuditedPath("download", path);
+            if (full is null) return pathError!;
+            return File.Exists(full)
+                ? Results.File(full, "application/octet-stream", Path.GetFileName(full))
+                : Results.Json(new { error = "File does not exist: " + path }, Json, statusCode: 404);
+        });
 
         api.MapPost("/fs/write", async (HttpContext ctx) =>
         {
             var (request, jsonError) = await ReadJsonAsync<WriteRequest>(ctx);
             if (jsonError is not null) return jsonError;
+            if (ChangeDenied(ctx) is { } denied) return denied;
             if (string.IsNullOrWhiteSpace(request?.Path))
                 return Results.Json(new { error = "Pole 'path' jest wymagane." }, Json, statusCode: 400);
 
@@ -289,6 +333,7 @@ public sealed class RemoteHttpServer : IAsyncDisposable
 
         api.MapPost("/fs/upload", async (string path, HttpContext ctx) =>
         {
+            if (ChangeDenied(ctx) is { } denied) return denied;
             var full = Path.GetFullPath(path);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
             await using (var file = File.Create(full))
@@ -302,6 +347,7 @@ public sealed class RemoteHttpServer : IAsyncDisposable
         {
             var (request, jsonError) = await ReadJsonAsync<PathRequest>(ctx);
             if (jsonError is not null) return jsonError;
+            if (ChangeDenied(ctx) is { } denied) return denied;
             if (string.IsNullOrWhiteSpace(request?.Path))
                 return Results.Json(new { error = "Pole 'path' jest wymagane." }, Json, statusCode: 400);
 
@@ -313,6 +359,7 @@ public sealed class RemoteHttpServer : IAsyncDisposable
         {
             var (request, jsonError) = await ReadJsonAsync<PathRequest>(ctx);
             if (jsonError is not null) return jsonError;
+            if (ChangeDenied(ctx) is { } denied) return denied;
             if (string.IsNullOrWhiteSpace(request?.Path))
                 return Results.Json(new { error = "Pole 'path' jest wymagane." }, Json, statusCode: 400);
 
@@ -329,6 +376,7 @@ public sealed class RemoteHttpServer : IAsyncDisposable
         {
             var (request, jsonError) = await ReadJsonAsync<MoveRequest>(ctx);
             if (jsonError is not null) return jsonError;
+            if (ChangeDenied(ctx) is { } denied) return denied;
             if (string.IsNullOrWhiteSpace(request?.From) || string.IsNullOrWhiteSpace(request.To))
                 return Results.Json(new { error = "Fields 'from' and 'to' are required." }, Json, statusCode: 400);
 
@@ -354,6 +402,7 @@ public sealed class RemoteHttpServer : IAsyncDisposable
             home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             processors = Environment.ProcessorCount,
             uptimeSeconds = (long)(Environment.TickCount64 / 1000),
+            changesAllowed = Changes.Allows(),
             drives = DriveInfo.GetDrives().Where(d => d.IsReady).Select(d => new
             {
                 name = d.Name,
@@ -362,12 +411,46 @@ public sealed class RemoteHttpServer : IAsyncDisposable
                 freeGb = Math.Round(d.AvailableFreeSpace / 1024d / 1024 / 1024, 1)
             })
         }, Json));
+
+        ExtraEndpoints?.Invoke(api);
     }
+
+    /// <summary>Pelna sciezka odczytu z wpisem w audycie; 400 zamiast wyjatku, gdy sciezka jest pusta albo ma niedozwolone znaki.</summary>
+    private (string? Full, IResult? Error) ResolveAuditedPath(string operation, string path)
+    {
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return (null, Results.Json(new { error = "Invalid path: " + ex.Message }, Json, statusCode: 400));
+        }
+        Audit?.Invoke("fs", $"{operation} {full}");
+        return (full, null);
+    }
+
+    /// <summary>403, gdy bramka zmian jest zamknieta; null, gdy wolno. Odmowa trafia do audytu.</summary>
+    private IResult? ChangeDenied(HttpContext ctx)
+    {
+        return Changes.Allows() ? null : ReadOnlyDenied(ctx, Changes!.DeniedMessage);
+    }
+
+    /// <summary>403 z readOnly i wpisem "deny" w audycie - przy sprawdzeniu bramki i gdy zamknela sie tuz przed startem procesu.</summary>
+    private IResult ReadOnlyDenied(HttpContext ctx, string message)
+    {
+        Audit?.Invoke("deny", $"403 read-only {ctx.Request.Method} {ctx.Request.Path}");
+        return Results.Json(new { error = message, readOnly = true }, Json, statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    /// <summary>Do endpointow z <see cref="ExtraEndpoints"/>: ta sama odmowa co dla exec.</summary>
+    public IResult? DenyChanges(HttpContext ctx) => ChangeDenied(ctx);
 
     private const string CallerKey = "avh.session";
 
     /// <summary>Sesja klienta, ktory wykonuje to zadanie - ustawiana przez filtr uwierzytelniajacy.</summary>
     private static RemoteSession? Caller(HttpContext ctx) => ctx.Items[CallerKey] as RemoteSession;
+
+    /// <summary>Sesja klienta dla endpointow z <see cref="ExtraEndpoints"/>.</summary>
+    public static RemoteSession? CallerOf(HttpContext ctx) => Caller(ctx);
 
     private async ValueTask<object?> AuthFilter(EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
     {

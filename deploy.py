@@ -14,7 +14,7 @@ Co ladzie na serwerze (/avh):
     downloads/downloads.json             lista plikow, z ktorej strona buduje przyciski
     downloads/AVH-Hub-<v>-setup.exe      instalator (Velopack, bez admina, z aktualizacjami)
     downloads/AVH-Hub-<v>-portable.zip   exe + msquic.dll, bez instalacji i bez aktualizacji
-    updates/hub/, updates/assist/        kanaly Velopack, z ktorych czyta AppUpdates w aplikacji
+    updates/hub/, updates/assist/, updates/assist-safe/   kanaly Velopack, z ktorych czyta AppUpdates w aplikacji
 
 Dane FTP: ftp_credentials.json obok tego pliku ({"host", "user", "password"}), poza gitem.
 Wymaga narzedzia vpk:  dotnet tool install -g vpk
@@ -67,6 +67,10 @@ APPS = [
         "src/AgentVirtualHand.Hub/Assets/avh-hub.ico"),
     App("assist", "src/AgentVirtualHand.Assist", "avh-assist.exe", "AVH Assist", "AVH.Assist", "AVH-Assist",
         "src/AgentVirtualHand.Assist/Assets/avh-assist.ico"),
+    # Ten sam kod, tylko odczyt zawsze (bez "Allow changes" i sterowania). Osobny kanal aktualizacji -
+    # wersja safe nigdy nie moze sie zaktualizowac do zwyklej.
+    App("assist-safe", "src/AgentVirtualHand.Assist.Safe", "avh-assist-safe.exe", "AVH Assist Safe", "AVH.AssistSafe",
+        "AVH-Assist-Safe", "src/AgentVirtualHand.Assist/Assets/avh-assist.ico"),
 ]
 
 

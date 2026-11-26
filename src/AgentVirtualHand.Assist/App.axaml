@@ -5,7 +5,7 @@
 
   <Application.Styles>
     <FluentTheme />
-    <StyleInclude Source="avares://avh-assist/Styles/Theme.axaml" />
+    <StyleInclude Source="/Styles/Theme.axaml" />
   </Application.Styles>
 
   <Application.Resources>

@@ -7,7 +7,7 @@ namespace AgentVirtualHand.Assist;
 /// <summary>Opt-in startup for the current Windows user; the Run value is the source of truth.</summary>
 internal sealed class AssistStartup
 {
-    private const string ValueName = "avh-assist";
+    private const string ValueName = Safety.AssistEdition.StartupValueName;
     private readonly string _runKeyPath;
 
     internal AssistStartup(string runKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run")

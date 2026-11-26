@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Rdzen: bez zaleznosci i bez platformy. Dostaje slowa OCR (+ opcjonalnie piksele), oddaje siatke znakow. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>
