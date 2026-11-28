@@ -23,8 +23,7 @@ public static partial class DesktopWindows
             var r = Bounds(hwnd);
             var minimized = IsIconic(hwnd);
             if (!minimized && (r.Right - r.Left <= 1 || r.Bottom - r.Top <= 1)) return true;
-            GetWindowThreadProcessId(hwnd, out var pid);
-            result.Add(new WindowInfo(hwnd, title, ProcessName(pid), r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, minimized));
+            result.Add(new WindowInfo(hwnd, title, ProcessName(hwnd), r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, minimized));
             return true;
         }, 0);
         return result;
@@ -32,24 +31,31 @@ public static partial class DesktopWindows
 
     public static nint Foreground() => GetForegroundWindow();
 
+    public static (string Title, string Process) GetTitleAndProcess(nint hwnd) => (Title(hwnd), ProcessName(hwnd));
+
     /// <summary>Minimalizuje bez aktywowania (przywracanie stanu po tescie).</summary>
     public static void Minimize(nint hwnd) => ShowWindow(hwnd, 7 /* SW_SHOWMINNOACTIVE */);
 
     public static bool IsMinimized(nint hwnd) => IsIconic(hwnd);
 
     /// <summary>Na pierwszy plan. Krotkie Alt zdejmuje blokade "kradziezy fokusu" dla procesu w tle.</summary>
-    public static bool Activate(nint hwnd)
+    public static bool Activate(nint hwnd) => Activate(hwnd, sendAlt: true);
+
+    public static bool Activate(nint hwnd, bool sendAlt)
     {
         if (IsIconic(hwnd)) ShowWindow(hwnd, 9 /* SW_RESTORE */);
         if (GetForegroundWindow() == hwnd) return true;
-        keybd_event(0x12, 0, 0, 0);
-        keybd_event(0x12, 0, 2, 0);
+        if (sendAlt)
+        {
+            keybd_event(0x12, 0, 0, 0);
+            keybd_event(0x12, 0, 2, 0);
+        }
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
         for (var i = 0; i < 12 && GetForegroundWindow() != hwnd; i++) Thread.Sleep(25);
         if (GetForegroundWindow() == hwnd) return true;
 
-        // Drugie podejscie: podpinamy sie pod watek wejscia okna na pierwszym planie (dziala, gdy Alt nie wystarczyl).
+        // Drugie podejscie: podpinamy sie pod watek wejscia okna na pierwszym planie.
         var foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out _);
         var ownThread = GetCurrentThreadId();
         var attached = foregroundThread != ownThread && AttachThreadInput(ownThread, foregroundThread, true);
@@ -93,8 +99,9 @@ public static partial class DesktopWindows
         return new string(buffer, 0, read);
     }
 
-    private static string ProcessName(uint pid)
+    private static string ProcessName(nint hwnd)
     {
+        GetWindowThreadProcessId(hwnd, out var pid);
         try { using var p = Process.GetProcessById((int)pid); return p.ProcessName; }
         catch { return "?"; }
     }

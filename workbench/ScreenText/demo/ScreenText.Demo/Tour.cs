@@ -18,14 +18,14 @@ internal static class Tour
         Directory.CreateDirectory(saveDir);
 
         var original = DesktopWindows.Foreground();
+        if (IsRemoteSession(original)) original = 0;
         var restored = new List<nint>(); // byly zminimalizowane - po tescie wracaja do paska zadan
         var windows = DesktopWindows.List()
             .Where(w => w.Minimized || (w.Width >= 300 && w.Height >= 200))
             .Where(w => w.Title != "Program Manager")
             .Where(w => w.Title.Length > 0 && w.Process != "?")
             .Where(w => !w.Process.StartsWith("screentext", StringComparison.OrdinalIgnoreCase))
-            // Sesja zdalna: Alt przy aktywacji poszedlby do innego komputera.
-            .Where(w => !w.Title.Contains("Remote Desktop", StringComparison.OrdinalIgnoreCase))
+            .Where(w => !IsRemoteSession(w.Title, w.Process))
             .Where(w => only is null || w.Title.Contains(only, StringComparison.OrdinalIgnoreCase) || w.Process.Contains(only, StringComparison.OrdinalIgnoreCase))
             .Take(count)
             .ToList();
@@ -33,7 +33,7 @@ internal static class Tour
         var report = new StringBuilder();
         report.Append(CultureInfo.InvariantCulture, $"ScreenText tour {DateTime.Now:yyyy-MM-dd HH:mm:ss}, {windows.Count} windows\n");
         report.Append("coverage = share of visible UIA names found on the grid near their box (all named controls / Text only)\n");
-        report.Append("click    = of the names found, how many have the centre of their grid cells inside the control\n");
+        report.Append("click    = of the names found, how many have their click point (ClickPoint: the exact word box) inside the control\n");
         report.Append("ocr = OCR of the whole screen only;  fused = + UI Automation + OCR of unread control boxes (final .txt)\n\n");
         var html = new StringBuilder(HtmlHead);
         var totals = new List<(Coverage.Result Ocr, Coverage.Result Fused)>();
@@ -43,10 +43,12 @@ internal static class Tour
             for (var i = 0; i < windows.Count; i++)
             {
                 var w = windows[i];
+                if (IsRemoteSession(w.Hwnd)) continue;
                 var name = $"{i + 1:00}-{Safe(w.Process)}-{Safe(w.Title)}";
                 Console.Error.WriteLine($"[{i + 1}/{windows.Count}] {w.Process}: {w.Title}");
                 if (w.Minimized) restored.Add(w.Hwnd);
-                var active = DesktopWindows.Activate(w.Hwnd);
+                // Alt trafilby do aktualnego okna, ktore moze nalezec do sesji zdalnej.
+                var active = DesktopWindows.Activate(w.Hwnd, sendAlt: false);
                 await Task.Delay(700); // animacja pojawienia sie okna, odmalowanie
 
                 var read = await reader.ReadScreenAsync();
@@ -89,7 +91,7 @@ internal static class Tour
         finally
         {
             foreach (var hwnd in restored) DesktopWindows.Minimize(hwnd);
-            if (original != 0) DesktopWindows.Activate(original);
+            if (original != 0 && !IsRemoteSession(original)) DesktopWindows.Activate(original, sendAlt: false);
         }
 
         if (totals.Count > 0)
@@ -106,6 +108,20 @@ internal static class Tour
         Console.WriteLine(saveDir);
         return 0;
     }
+
+    private static readonly string[] RemoteSessionProcesses = ["mstsc", "msrdc"];
+    private static readonly string[] RemoteSessionTitles = ["Remote Desktop", "Pulpit zdalny", "pulpitu zdalnego"];
+
+    private static bool IsRemoteSession(nint hwnd)
+    {
+        if (hwnd == 0) return false;
+        var (title, process) = DesktopWindows.GetTitleAndProcess(hwnd);
+        return IsRemoteSession(title, process);
+    }
+
+    private static bool IsRemoteSession(string title, string process)
+        => RemoteSessionProcesses.Contains(process, StringComparer.OrdinalIgnoreCase)
+           || RemoteSessionTitles.Any(t => title.Contains(t, StringComparison.OrdinalIgnoreCase));
 
     private const string HtmlHead = """
         <!doctype html><html><head><meta charset="utf-8"><title>ScreenText tour</title><style>

@@ -14,6 +14,26 @@ internal static class SelfTest
     private static TextLine Line(params (string Text, double X, double Y)[] words)
         => new(words.Select(w => new TextWord(w.Text, w.X, w.Y, w.Text.Length * 8, 14)).ToList());
 
+    private static AsciiScreen RenderFusion(TextLine ocrLine, string uiaText)
+        => AsciiRenderer.Render(new ScreenSnapshot(1000, 400, [ocrLine], null, null,
+            [new ScreenElement(ElementRole.Text, uiaText, 90, 95, 180, 24)]), new AsciiOptions { Columns = 100 });
+
+    private static void CheckKeptOcr(TextLine ocrLine, string ocrText, string uiaText, string? forbiddenText = null)
+    {
+        var screen = RenderFusion(ocrLine, uiaText);
+        Check(screen.Find(ocrText) is not null && screen.Find(forbiddenText ?? uiaText) is null
+            && screen.Stats.ElementsKeptOcr == 1 && screen.Stats.OcrCorrected == 0,
+            $"kept OCR '{ocrText}' over UIA '{uiaText}' ({screen.Stats})");
+    }
+
+    private static void CheckCorrectedOcr(TextLine ocrLine, string ocrText, string uiaText)
+    {
+        var screen = RenderFusion(ocrLine, uiaText);
+        Check(screen.Find(uiaText) is not null && screen.Find(ocrText) is null
+            && screen.Stats.OcrCorrected == 1 && screen.Stats.ElementsKeptOcr == 0,
+            $"corrected OCR '{ocrText}' to UIA '{uiaText}' ({screen.Stats})");
+    }
+
     public static int Run()
     {
         // 1. Proporcje: 1920x1080, 160 kolumn -> komorka 12x24 -> 45 wierszy; 160/45*... = 16:9 przy aspekcie 2.
@@ -67,6 +87,14 @@ internal static class SelfTest
         var fused = AsciiRenderer.Render(new ScreenSnapshot(1000, 400, [Line(("AgentVirtua1Hand", 100, 100))], null, null,
             [new ScreenElement(ElementRole.ListItem, "AgentVirtualHand", 90, 95, 300, 24)]), new AsciiOptions { Columns = 100 });
         Check(fused.Find("AgentVirtualHand") is not null && fused.Stats.OcrCorrected == 1, $"OCR corrected by UIA ({fused.Stats})");
+
+        // 5d2. Nieaktualna liczba z UIA nie nadpisuje tego, co widac.
+        CheckKeptOcr(Line(("926", 100, 100), ("MB", 135, 100)), "926 MB", "925 MB", forbiddenText: "925");
+        CheckKeptOcr(Line(("925", 100, 100), ("MB", 135, 100)), "925 MB", "92 MB");
+        CheckKeptOcr(Line(("926 MB of 925 MB", 100, 100)), "926 MB of 925 MB", "925 MB of 925 MB");
+        CheckKeptOcr(Line(("Files", 100, 100), ("5", 150, 100), ("MB", 170, 100)), "Files 5 MB", "Files 8 MB");
+        CheckCorrectedOcr(Line(("1O0", 100, 100), ("MB", 135, 100)), "1O0 MB", "100 MB");
+        CheckCorrectedOcr(Line(("MS9_7M3O2", 100, 100)), "MS9_7M3O2", "MS9_7M302");
 
         // 5e. Kontrolka bez tekstu OCR w ramce nie jest zmyslana (SynthesizeUnread=false domyslnie).
         var ghost = AsciiRenderer.Render(new ScreenSnapshot(1000, 400, [], null, null,

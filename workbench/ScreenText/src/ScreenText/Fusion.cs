@@ -67,9 +67,12 @@ public static class Fusion
 
             var line = lines[match.Line];
             var span = line.Skip(match.From).Take(match.To - match.From + 1).Select(s => s.Word).ToList();
+            // Inna liczba to nie pomylka OCR, tylko nieaktualna wartosc z UIA - zostaje to, co widac.
+            var ocrText = string.Join(' ', span.Select(w => w.Text));
+            if (!Similarity.NumbersAgree(ocrText, text)) { stats.ElementsKeptOcr++; continue; }
             var merged = new TextWord(text, span.Min(w => w.X), span.Min(w => w.Y),
                 span.Max(w => w.Right) - span.Min(w => w.X), span.Max(w => w.Bottom) - span.Min(w => w.Y));
-            var changed = !string.Equals(string.Join(' ', span.Select(w => w.Text)), text, StringComparison.Ordinal);
+            var changed = !string.Equals(ocrText, text, StringComparison.Ordinal);
             line.RemoveRange(match.From, match.To - match.From + 1);
             line.Insert(match.From, new Slot(merged) { Fixed = text });
             if (changed) stats.OcrCorrected++; else stats.OcrConfirmed++;
@@ -155,6 +158,62 @@ public static class Similarity
 
     /// <summary>Krotkie nazwy musza zgadzac sie dokladnie (po normalizacji), dluzsze toleruja ~25% bledow.</summary>
     public static double Threshold(string normalized) => normalized.Length <= 3 ? 1.0 : normalized.Length <= 6 ? 0.8 : 0.72;
+
+    /// <summary>
+    /// Pelne ciagi cyfr musza zgadzac sie w tym samym slowie i od tej samej pozycji.
+    /// Litery mylone z cyframi moga uzupelniac taki ciag.
+    /// </summary>
+    public static bool NumbersAgree(string ocrText, string name)
+    {
+        if (!ocrText.Any(char.IsAsciiDigit) && !name.Any(char.IsAsciiDigit)) return true;
+
+        var ocrNumbers = NumberRuns(ocrText).ToArray();
+        var uiaNumbers = NumberRuns(name).ToArray();
+        return RequiredRunsMatch(ocrNumbers, uiaNumbers) && RequiredRunsMatch(uiaNumbers, ocrNumbers);
+    }
+
+    private static bool RequiredRunsMatch(NumberRun[] source, NumberRun[] target)
+        => source.Where(run => run.HasDigit).All(run => target.Any(candidate =>
+            candidate.WordIndex == run.WordIndex && candidate.Offset == run.Offset && candidate.Digits == run.Digits));
+
+    private readonly record struct NumberRun(int WordIndex, int Offset, string Digits, bool HasDigit);
+
+    private static IEnumerable<NumberRun> NumberRuns(string text)
+    {
+        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        for (var wordIndex = 0; wordIndex < words.Length; wordIndex++)
+        {
+            var word = words[wordIndex];
+            var number = new StringBuilder();
+            var hasDigit = false;
+            for (var offset = 0; offset <= word.Length; offset++)
+            {
+                var ch = offset < word.Length ? word[offset] : ' ';
+                var digit = DigitEquivalent(ch);
+                if (char.IsAsciiDigit(digit))
+                {
+                    number.Append(digit);
+                    hasDigit |= char.IsAsciiDigit(ch);
+                    continue;
+                }
+
+                if (number.Length == 0) continue;
+                yield return new NumberRun(wordIndex, offset - number.Length, number.ToString(), hasDigit);
+                number.Clear();
+                hasDigit = false;
+            }
+        }
+    }
+
+    private static char DigitEquivalent(char ch) => ch switch
+    {
+        'O' or 'o' => '0',
+        'l' or 'I' or 'i' or '|' or '!' => '1',
+        'S' or 's' => '5',
+        'B' => '8',
+        'Z' or 'z' => '2',
+        _ => ch,
+    };
 
     public static double Ratio(string a, string b)
     {

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Interop.UIAutomationClient;
 
 namespace ScreenText.Windows;
@@ -60,7 +59,13 @@ public sealed class UiaSource
         foreach (var (window, query) in queries)
         {
             var remaining = WindowBudget - deadline.Elapsed;
-            if (remaining < TimeSpan.Zero || !query.Wait(remaining)) { timedOut++; slow.Add(window.Process); _slowUntil[window.Hwnd] = DateTime.UtcNow.AddMinutes(1); continue; }
+            if (!query.Wait(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+            {
+                timedOut++;
+                slow.Add(window.Process);
+                _slowUntil[window.Hwnd] = DateTime.UtcNow.AddMinutes(1);
+                continue;
+            }
             foreach (var e in query.Result)
             {
                 total++;
@@ -102,31 +107,29 @@ public sealed class UiaSource
             var root = _uia.ElementFromHandle(hwnd).BuildUpdatedCache(cache);
             var r = root.CachedBoundingRectangle;
             Walk(root, (r.left, r.top, r.right, r.bottom), 0);
+            return list;
         }
-        catch (COMException) { }
-        return list;
+        catch (Exception)
+        {
+            // Blad providera uniewaznia wszystkie kontrolki tego okna, takze juz odczytane.
+            return [];
+        }
 
         void Walk(IUIAutomationElement parent, (int L, int T, int R, int B) clip, int depth)
         {
             if (depth > 60 || list.Count >= MaxElementsPerWindow) return;
-            IUIAutomationElementArray? children;
-            try { children = parent.GetCachedChildren(); }
-            catch (COMException) { return; }
+            var children = parent.GetCachedChildren();
             if (children is null) return;
             for (var i = 0; i < children.Length && list.Count < MaxElementsPerWindow; i++)
             {
-                try
-                {
-                    var element = children.GetElement(i);
-                    var b = element.CachedBoundingRectangle;
-                    var own = (L: b.left, T: b.top, R: b.right, B: b.bottom);
-                    var hasArea = own.R - own.L >= 2 && own.B - own.T >= 2;
-                    var visible = Intersect(own, clip);
-                    Describe(element, own, visible);
-                    // Kontener z pusta ramka (zdarza sie w Chromium) nie przycina dzieci.
-                    Walk(element, hasArea ? visible : clip, depth + 1);
-                }
-                catch (COMException) { } // kontrolka zniknela w trakcie
+                var element = children.GetElement(i);
+                var b = element.CachedBoundingRectangle;
+                var own = (L: b.left, T: b.top, R: b.right, B: b.bottom);
+                var hasArea = own.R - own.L >= 2 && own.B - own.T >= 2;
+                var visible = Intersect(own, clip);
+                Describe(element, own, visible);
+                // Kontener z pusta ramka (zdarza sie w Chromium) nie przycina dzieci.
+                Walk(element, hasArea ? visible : clip, depth + 1);
             }
         }
 
