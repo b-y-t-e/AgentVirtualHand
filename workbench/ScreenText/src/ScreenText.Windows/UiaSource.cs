@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Interop.UIAutomationClient;
 
 namespace ScreenText.Windows;
@@ -118,18 +119,24 @@ public sealed class UiaSource
         void Walk(IUIAutomationElement parent, (int L, int T, int R, int B) clip, int depth)
         {
             if (depth > 60 || list.Count >= MaxElementsPerWindow) return;
-            var children = parent.GetCachedChildren();
+            IUIAutomationElementArray? children;
+            try { children = parent.GetCachedChildren(); }
+            catch (COMException) { return; } // galaz zniknela w trakcie - reszta okna zostaje
             if (children is null) return;
             for (var i = 0; i < children.Length && list.Count < MaxElementsPerWindow; i++)
             {
-                var element = children.GetElement(i);
-                var b = element.CachedBoundingRectangle;
-                var own = (L: b.left, T: b.top, R: b.right, B: b.bottom);
-                var hasArea = own.R - own.L >= 2 && own.B - own.T >= 2;
-                var visible = Intersect(own, clip);
-                Describe(element, own, visible);
-                // Kontener z pusta ramka (zdarza sie w Chromium) nie przycina dzieci.
-                Walk(element, hasArea ? visible : clip, depth + 1);
+                try
+                {
+                    var element = children.GetElement(i);
+                    var b = element.CachedBoundingRectangle;
+                    var own = (L: b.left, T: b.top, R: b.right, B: b.bottom);
+                    var hasArea = own.R - own.L >= 2 && own.B - own.T >= 2;
+                    var visible = Intersect(own, clip);
+                    Describe(element, own, visible);
+                    // Kontener z pusta ramka (zdarza sie w Chromium) nie przycina dzieci.
+                    Walk(element, hasArea ? visible : clip, depth + 1);
+                }
+                catch (COMException) { } // kontrolka zniknela w trakcie (zamkniete menu, podpowiedz)
             }
         }
 
