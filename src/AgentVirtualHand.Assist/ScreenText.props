@@ -1,0 +1,25 @@
+<Project>
+  <!--
+    Tryb tekstowy ekranu (/api/screen/text): biblioteka ScreenText z workbench/ScreenText, linkowana jak Server\*.cs.
+    Wspolny dla avh-assist i avh-assist-safe (importowany po ich PropertyGroup).
+    OCR (Windows.Media.Ocr) wolany bezposrednio przez CsWinRT wymaga TFM z wersja Windows; build dla innego
+    systemu (np. -r linux-x64) zostaje net10.0 i nie ma tego trybu (kod za #if WINDOWS).
+  -->
+  <PropertyGroup>
+    <AvhWindows Condition="'$(RuntimeIdentifier)' != ''">$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))</AvhWindows>
+    <AvhWindows Condition="'$(RuntimeIdentifier)' == ''">$([MSBuild]::IsOSPlatform('Windows'))</AvhWindows>
+    <TargetFramework Condition="'$(AvhWindows)' == 'true'">net10.0-windows10.0.19041.0</TargetFramework>
+    <!-- Windows 10 1809+: OCR jest w systemie od dawna, nie podnosimy minimalnej wersji. -->
+    <SupportedOSPlatformVersion Condition="'$(AvhWindows)' == 'true'">10.0.17763.0</SupportedOSPlatformVersion>
+    <!-- LibraryImport w ScreenText.Windows. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)..\..\workbench\ScreenText\src\ScreenText\*.cs"
+             Link="ScreenText\%(Filename)%(Extension)" />
+    <Compile Condition="'$(AvhWindows)' == 'true'"
+             Include="$(MSBuildThisFileDirectory)..\..\workbench\ScreenText\src\ScreenText.Windows\*.cs"
+             Link="ScreenText\Windows\%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

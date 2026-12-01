@@ -16,9 +16,8 @@ public static class AsciiRenderer
 
         var columns = Math.Clamp(options.Columns ?? AutoColumns(screen, options), 8, 2000);
         var cellWidth = (double)screen.Width / columns;
-        var cellHeight = cellWidth * options.CellAspect;
-        var rows = Math.Max(1, (int)Math.Round(screen.Height / cellHeight));
-        cellHeight = (double)screen.Height / rows; // dokladne pokrycie ekranu; odchylka proporcji < pol wiersza
+        var rows = checked((int)CalculateRows(screen.Width, screen.Height, columns, options.CellAspect));
+        var cellHeight = (double)screen.Height / rows; // dokladne pokrycie ekranu; odchylka proporcji < pol wiersza
 
         var grid = new Grid(columns, rows);
         var stats = new RenderStats();
@@ -66,7 +65,7 @@ public static class AsciiRenderer
             switch (e.Role)
             {
                 case ElementRole.Button when c1 - c0 <= 40:
-                    // Przycisk-ikona bez tekstu: puste [] tylko zasmiecaja - zostaje plamka grafiki (i #ref, jesli sa).
+                    // Przycisk-ikona bez tekstu: puste [] tylko zasmiecaja - zostaje plamka grafiki (i znacznik, jesli jest).
                     if (!HasText(grid, row, c0, c1)) break;
                     if (Bracket(grid, row, c0, c1)) stats.ControlsDecorated++;
                     break;
@@ -116,6 +115,12 @@ public static class AsciiRenderer
         return true;
     }
 
+    internal static double CalculateRows(int width, int height, int columns, double cellAspect)
+        => Math.Max(1, Math.Round(height / ((double)width / columns * cellAspect)));
+
+    internal static int MaxAutoColumns(int width, AsciiOptions options)
+        => Math.Clamp(width, options.MinColumns, options.MaxColumns);
+
     /// <summary>Komorka = mediana szerokosci litery na ekranie, zeby tekst miescil sie w swoich ramkach.</summary>
     internal static int AutoColumns(ScreenSnapshot screen, AsciiOptions? options = null)
     {
@@ -127,7 +132,7 @@ public static class AsciiRenderer
             .ToList();
         var charWidth = widths.Count > 0 ? widths[widths.Count / 2] : 8.0;
         var columns = (int)Math.Round(screen.Width / Math.Max(1.0, charWidth));
-        return Math.Clamp(columns, options.MinColumns, options.MaxColumns);
+        return Math.Clamp(columns, options.MinColumns, MaxAutoColumns(screen.Width, options));
     }
 
     private static void PlaceText(Grid grid, IReadOnlyList<TextLine> lines, double cw, double ch, RenderStats stats)

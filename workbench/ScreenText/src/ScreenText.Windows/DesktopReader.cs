@@ -45,20 +45,28 @@ public sealed class DesktopReader
     /// <summary>Zrzut glownego monitora i odczyt.</summary>
     public Task<ReadResult> ReadScreenAsync() => ReadAsync(ScreenGrabber.CapturePrimary(), live: true);
 
-    /// <param name="live">Klatka to aktualny ekran od (0,0) - tylko wtedy UIA ma sens.</param>
-    public async Task<ReadResult> ReadAsync(BgraFrame frame, bool live)
+    /// <summary>
+    /// Zrzut i odczyt prostokata pulpitu (wspolrzedne fizyczne, np. okno albo drugi monitor).
+    /// Wynik we wspolrzednych obszaru: (0,0) = (left, top).
+    /// </summary>
+    public Task<ReadResult> ReadAreaAsync(int left, int top, int width, int height)
+        => ReadAsync(ScreenGrabber.Capture(left, top, width, height), live: true, left, top);
+
+    /// <param name="live">Klatka to aktualny ekran - tylko wtedy UIA ma sens.</param>
+    /// <param name="left">Lewa krawedz klatki na pulpicie (dla UIA, gdy live).</param>
+    /// <param name="top">Gorna krawedz klatki na pulpicie (dla UIA, gdy live).</param>
+    public async Task<ReadResult> ReadAsync(BgraFrame frame, bool live, int left = 0, int top = 0)
     {
         var gray = frame.ToGray();
         var uiaClock = Stopwatch.StartNew();
         var elementsTask = UseUia && live
-            ? Task.Run(() => { var list = _uia.Collect(0, 0, frame.Width, frame.Height); uiaClock.Stop(); return list; })
+            ? Task.Run(() => { var list = _uia.Collect(left, top, frame.Width, frame.Height); uiaClock.Stop(); return list; })
             : Task.FromResult(new List<ScreenElement>());
 
-        var clock = Stopwatch.StartNew();
-        var primaryTask = WinOcr.RecognizeAsync(frame, Language, Upscale);
-        var secondTask = SecondUpscale > 0 ? WinOcr.RecognizeAsync(frame, Language, SecondUpscale) : Task.FromResult(new List<TextLine>());
-        var lines = MergeOcr(await primaryTask, await secondTask);
-        var ocrMs = clock.ElapsedMilliseconds;
+        var ocrTask = ReadOcrAsync(frame);
+        // Both must finish before the caller can start another read. Report an OCR failure first.
+        await Task.WhenAll(ocrTask, elementsTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        var (lines, ocrMs) = await ocrTask;
         var elements = await elementsTask;
         var uiaMs = UseUia && live ? uiaClock.ElapsedMilliseconds : 0;
 
@@ -67,7 +75,7 @@ public sealed class DesktopReader
         long regionMs = 0;
         if (UseRegionOcr && elements.Count > 0)
         {
-            clock.Restart();
+            var clock = Stopwatch.StartNew();
             bool Fits(ScreenElement e) => e.Height is >= 8 and <= 90 && e.Width is >= 8 and <= 1200;
             var unread = Fusion.Unread(lines, elements)
                 .Where(e => Fits(e) && Deviation(gray, e) >= InkDeviation)
@@ -115,6 +123,16 @@ public sealed class DesktopReader
         var snapshot = new ScreenSnapshot(frame.Width, frame.Height, all, gray, null, elements);
         return new ReadResult(frame, snapshot, lines, lines.Sum(l => l.Words.Count), candidates, regionWords, ocrMs, uiaMs, regionMs,
             UseUia && live ? _uia.LastReport : "uia: off");
+    }
+
+    private async Task<(List<TextLine> Lines, long ElapsedMs)> ReadOcrAsync(BgraFrame frame)
+    {
+        var clock = Stopwatch.StartNew();
+        var primaryTask = WinOcr.RecognizeAsync(frame, Language, Upscale);
+        var secondTask = SecondUpscale > 0 ? WinOcr.RecognizeAsync(frame, Language, SecondUpscale) : Task.FromResult(new List<TextLine>());
+        var results = await Task.WhenAll(primaryTask, secondTask);
+        var lines = MergeOcr(results[0], results[1]);
+        return (lines, clock.ElapsedMilliseconds);
     }
 
     private static List<TextLine> MergeOcr(List<TextLine> primary, List<TextLine> second)

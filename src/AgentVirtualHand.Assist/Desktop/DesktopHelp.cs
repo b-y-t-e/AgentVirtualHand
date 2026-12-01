@@ -33,7 +33,15 @@ internal static class DesktopHelp
            Where: `window=` / `process=` / `hwnd=` (one window), `monitor=0|1|all`, `region=x,y,w,h`;
            default is the monitor with the foreground window. `maxSide=1600`, `format=png`, `quality=75`.
            `GET /api/screen/last` - geometry and mark list of your last shot. `GET /api/screen/monitors`.
-        6. `GET /api/ui/ocr?window=...` - text recognised on screen with boxes (slow, 1-3 s; for apps
+        6. `GET /api/screen/text` - the screen as a character grid with the screen's proportions (OCR + UI
+           Automation, ~1 s): text where it is on screen, frames `- | +`, controls `[ OK ]`, `[x]`, `[field  ]`,
+           graphics `:`, then a list of clickable controls with exact screen pixels. Cheaper than a shot when
+           you need the layout. Same `window=` / `process=` / `hwnd=` / `monitor=` / `region=` as the shot;
+           `cols=` (default: from the font size), `compact=true` (no frame/ruler), `controls=false`.
+           Entry numbers label the current list. Click a listed control with its `x,y` and `"space":"screen"`.
+           Click a grid cell with `{"x": <col>, "y": <row>, "space": "text", "action": "click"}` - cells with
+           text snap to the exact word, so `x`/`y` from the ruler and row numbers are enough.
+        7. `GET /api/ui/ocr?window=...` - text recognised on screen with boxes (slow, 1-3 s; for apps
            whose snapshot is empty: games, remote desktops, some Java/Electron apps).
 
         Action body - pick ONE target, then `action` and optional `value` / `wait`:
@@ -48,7 +56,7 @@ internal static class DesktopHelp
         ```
         Targets: `ref` | control selector (`window`/`process`/`hwnd` + `name`, `type`, `automationId`,
         `index`) | `text` (found by OCR) | `x`+`y` (pixels of YOUR LAST SCREENSHOT; add `"space":"screen"`
-        for real screen pixels) | only a window selector | nothing (keyboard goes to the focused window).
+        for real screen pixels, `"space":"text"` for a cell of your last screen text) | only a window selector | nothing (keyboard goes to the focused window).
         `name` and `window` match a part of the text, or a mask with `*`/`?`; case-insensitive.
         `type`: Button, Edit, CheckBox, RadioButton, ComboBox, List, ListItem, MenuItem, TabItem,
         TreeItem, Hyperlink, DataItem, Document, Text, Window, ...

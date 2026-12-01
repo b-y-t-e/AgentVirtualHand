@@ -4,7 +4,7 @@ using System.Text;
 namespace ScreenText;
 
 /// <summary>Klikalna kontrolka w legendzie pod siatka: numer, rola, nazwa, komorka i dokladny punkt klikniecia.</summary>
-public sealed record ControlEntry(int Ref, ScreenElement Element, int Column, int Row, int ClickX, int ClickY, bool TextOnGrid);
+public sealed record ControlEntry(int Number, ScreenElement Element, int Column, int Row, int ClickX, int ClickY, bool TextOnGrid);
 
 /// <summary>
 /// Legenda kontrolek dla sterowania: siatka pokazuje uklad, a tu sa dokladne punkty klikniecia z UIA
@@ -42,13 +42,13 @@ public static class ControlList
     public static string Format(IReadOnlyList<ControlEntry> entries)
     {
         var sb = new StringBuilder();
-        sb.Append("# controls: #ref role \"name\" [state] @col,row -> click x,y (exact pixel)\n");
+        sb.Append("# controls: entry #N role \"name\" [state] @col,row -> click x,y (exact pixel)\n");
         foreach (var c in entries)
         {
             var e = c.Element;
             var name = (e.Name.Length > 0 ? e.Name : e.Value ?? "").Replace("\"", "'");
             if (name.Length > 60) name = name[..57] + "...";
-            sb.Append(CultureInfo.InvariantCulture, $"#{c.Ref} {e.Role} \"{name}\"");
+            sb.Append(CultureInfo.InvariantCulture, $"entry #{c.Number} {e.Role} \"{name}\"");
             if (e.Role is ElementRole.Edit or ElementRole.ComboBox && !string.IsNullOrEmpty(e.Value) && e.Value != e.Name)
                 sb.Append(CultureInfo.InvariantCulture, $" value=\"{Clip(e.Value)}\"");
             if (e.Checked is { } on) sb.Append(on ? " [checked]" : " [unchecked]");

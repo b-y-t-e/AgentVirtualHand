@@ -24,6 +24,8 @@
     <AvaloniaResource Include="Assets\avh-assist.ico" />
   </ItemGroup>
 
+  <Import Project="ScreenText.props" />
+
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>

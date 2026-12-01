@@ -69,8 +69,7 @@ the grid shows the text where it really is.
 
 **Clicking**: a cell is ~9x18 px, so the cell centre is within +-5/+-9 px. That's why `ClickPoint` on text uses the
 real word box (exact y, x interpolated to the letter), and for icon controls the legend gives the
-centre of the UIA box. In production the agent should say "click cell col,row" or "click #N" and the server
-converts it with the stored `AsciiScreen` (like `ShotFrame` in AVH today).
+centre of the UIA box. Entry numbers identify rows within the current legend.
 
 ## Does something like this already exist? (search, 2026-11)
 
@@ -87,5 +86,6 @@ Python, web only, cloud OCR), [sammcj/textweb](https://github.com/sammcj/textweb
   what is a control with a name.
 - Chromium (Brave/Chrome) exposes the UIA tree only once a client asks for it; the first capture can be poorer.
 - Icons have no text - on the grid they are `:`, in the legend `(icon)` with the UIA name.
-- Integration with AVH-assist: `GET /api/screen/text` behind `DesktopAccess` (view) + `click col,row|#ref`
-  behind control consent - the server keeps the last `AsciiScreen` per peer, like `ShotFrame`.
+- AVH-assist serves `GET /api/screen/text` with view consent. With control consent, post to `/api/ui/act`
+  with `action` set to `click`. Use `"space": "text"` with the column and row of your last grid, or
+  `"space": "screen"` with the exact `x,y` point from a legend entry.

@@ -31,7 +31,7 @@ internal sealed record UiStep
     public string? Text { get; init; }
     public double? X { get; init; }
     public double? Y { get; init; }
-    /// <summary>"shot" (domyslnie, piksele ostatniego zrzutu tego klienta) albo "screen".</summary>
+    /// <summary>"shot" (domyslnie, piksele ostatniego zrzutu tego klienta), "screen" albo "text" (kolumna, wiersz ostatniego /api/screen/text).</summary>
     public string? Space { get; init; }
 
     public string? Value { get; init; }
@@ -91,6 +91,20 @@ internal sealed class DesktopApi
     }
 
     private sealed record LastShot(ShotFrame Frame, List<object> Marks);
+
+    // Ostatni ekran tekstowy kazdego klienta: {"space":"text"} klika w komorke tej siatki.
+    private readonly ConcurrentDictionary<string, LastText> _texts = new();
+
+    private sealed record LastText(ScreenText.AsciiScreen Screen, int Left, int Top);
+
+#if WINDOWS
+    private const int MaxTextGridCells = 250_000;
+
+    // Jeden odczyt naraz: czytnik trzyma stan UIA (okna pomijane jako wolne), a odczyt i tak zajmuje CPU.
+    private readonly SemaphoreSlim _textLock = new(1, 1);
+    private readonly Lazy<ScreenText.Windows.DesktopReader> _reader =
+        new(() => new ScreenText.Windows.DesktopReader(), LazyThreadSafetyMode.ExecutionAndPublication);
+#endif
 
     public void Map(RouteGroupBuilder api)
     {
@@ -153,6 +167,12 @@ internal sealed class DesktopApi
                 var lines = await OcrAsync(area, ctx.RequestAborted);
                 return Results.Json(new { area = Rect(area), text = string.Join("\n", lines.Select(l => l.Text)), lines }, Json);
             }));
+
+        api.MapGet("/screen/text", (HttpContext ctx, string? monitor, string? window, string? process, string? hwnd,
+                string? region, string? cols, string? compact, string? controls) =>
+            Guard(ctx, control: false, () => ScreenTextAsync(ctx, monitor, window, process, ParseQuery<long>(hwnd, nameof(hwnd)), region,
+                ParseQuery<int>(cols, nameof(cols)), ParseQuery<bool>(compact, nameof(compact)) ?? false,
+                ParseQuery<bool>(controls, nameof(controls)) ?? true)));
 
         api.MapPost("/ui/act", (Delegate)((HttpContext ctx) =>
             Guard(ctx, control: true, () => ProcessActionsAsync(ctx, sequence: false))));
@@ -309,6 +329,73 @@ internal sealed class DesktopApi
         return (new RECT { Left = target.X, Top = target.Y, Right = target.X + target.Width, Bottom = target.Y + target.Height },
             $"window \"{target.Title}\"");
     }
+
+    // --- ekran jako tekst ---
+
+    /// <summary>
+    /// Ekran jako siatka znakow z proporcjami ekranu (OCR + UI Automation, biblioteka ScreenText) i lista
+    /// klikalnych kontrolek z dokladnymi pikselami. Zapamietana per klient - {"space":"text"} klika w komorke.
+    /// </summary>
+    private async Task<IResult> ScreenTextAsync(HttpContext ctx, string? monitor, string? window, string? process, long? hwnd,
+        string? region, int? cols, bool compact, bool controls)
+    {
+#if WINDOWS
+        var (area, label) = Area(monitor, window, process, hwnd, region);
+        Report(ctx, "screen text " + label, control: false);
+        int width = area.Right - area.Left, height = area.Bottom - area.Top;
+        if (width <= 0 || height <= 0) throw new DesktopException(400, "The area to read is empty.");
+        if ((long)width * height > 32L * 1024 * 1024)
+            throw new DesktopException(400, "The area is too large. Select a smaller region, window or monitor.");
+
+        var options = new ScreenText.AsciiOptions { Header = false, Columns = cols is { } c ? Math.Clamp(c, 40, 400) : null };
+        if (options.Columns is int requestedColumns)
+            ValidateTextGridSize(width, height, requestedColumns, options.CellAspect);
+
+        ScreenText.Windows.ReadResult read;
+        await _textLock.WaitAsync(ctx.RequestAborted);
+        try { read = await Task.Run(() => _reader.Value.ReadAreaAsync(area.Left, area.Top, width, height), ctx.RequestAborted); }
+        catch (InvalidOperationException ex) { throw new DesktopException(409, ex.Message); }
+        finally { _textLock.Release(); }
+
+        if (options.Columns is null)
+        {
+            var autoColumns = ScreenText.AsciiRenderer.AutoColumns(read.Snapshot, options);
+            ValidateTextGridSize(read.Snapshot.Width, read.Snapshot.Height, autoColumns, options.CellAspect);
+            options = options with { Columns = autoColumns };
+        }
+
+        var screen = ScreenText.AsciiRenderer.Render(read.Snapshot, options);
+        _texts[Peer(ctx)] = new LastText(screen, area.Left, area.Top);
+
+        var inv = CultureInfo.InvariantCulture;
+        var sb = new System.Text.StringBuilder();
+        sb.Append(inv, $"# {label}: screen pixels x={area.Left} y={area.Top} {width}x{height}, grid {screen.Columns}x{screen.Rows}, ")
+          .Append(inv, $"cell {screen.CellWidth:0.##}x{screen.CellHeight:0.##} px\n")
+          .Append("# click a cell: {\"x\":<col>,\"y\":<row>,\"space\":\"text\",\"action\":\"click\"} (text cells snap to the exact word box)\n");
+        sb.Append(compact ? screen.ToCompactText() : screen.ToText());
+        if (controls)
+        {
+            var entries = ScreenText.ControlList.Build(screen, read.Snapshot)
+                .Select(e => e with { ClickX = e.ClickX + area.Left, ClickY = e.ClickY + area.Top })
+                .ToList();
+            sb.Append('\n').Append(ScreenText.ControlList.Format(entries))
+              .Append("# control click points are real screen pixels: {\"x\":<x>,\"y\":<y>,\"space\":\"screen\",\"action\":\"click\"}\n");
+        }
+        return Results.Text(sb.ToString(), "text/plain; charset=utf-8");
+#else
+        await Task.CompletedTask;
+        throw new DesktopException(501, "Screen text is available only in the Windows build.");
+#endif
+    }
+
+#if WINDOWS
+    private static void ValidateTextGridSize(int width, int height, int columns, double cellAspect)
+    {
+        var rows = ScreenText.AsciiRenderer.CalculateRows(width, height, columns, cellAspect);
+        if (columns * rows > MaxTextGridCells)
+            throw new DesktopException(400, "The text grid is too large. Select a smaller area or request fewer columns with cols=.");
+    }
+#endif
 
     // --- snapshot / OCR ---
 
@@ -733,6 +820,16 @@ internal sealed class DesktopApi
     private (int X, int Y) ToScreen(HttpContext ctx, double x, double y, string? space)
     {
         if (string.Equals(space, "screen", StringComparison.OrdinalIgnoreCase)) return ((int)Math.Round(x), (int)Math.Round(y));
+        if (string.Equals(space, "text", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_texts.TryGetValue(Peer(ctx), out var text))
+                throw new DesktopException(409, "\"space\":\"text\" refers to your last /api/screen/text, but none was read yet.");
+            int column = (int)Math.Floor(x), row = (int)Math.Floor(y);
+            if (column < 0 || row < 0 || column >= text.Screen.Columns || row >= text.Screen.Rows)
+                throw new DesktopException(400, $"Cell {column},{row} is outside the grid ({text.Screen.Columns}x{text.Screen.Rows}).");
+            var (cx, cy) = text.Screen.ClickPoint(column, row);
+            return (text.Left + cx, text.Top + cy);
+        }
         if (_shots.TryGetValue(Peer(ctx), out var last)) return last.Frame.ToScreen(x, y);
         throw new DesktopException(409, "x/y refer to your last screenshot, but none was taken yet. Take one, or set \"space\":\"screen\".");
     }

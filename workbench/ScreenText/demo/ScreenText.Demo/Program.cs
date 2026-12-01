@@ -92,7 +92,7 @@ var screen = AsciiRenderer.Render(snapshot, options);
 if (refs)
 {
     controls = ControlList.Build(screen, snapshot);
-    var marks = controls.Select(c => new ScreenMark(c.Ref.ToString(CultureInfo.InvariantCulture), c.Element.X, c.Element.Y, c.Element.Width, c.Element.Height)).ToList();
+    var marks = controls.Select(c => new ScreenMark(c.Number.ToString(CultureInfo.InvariantCulture), c.Element.X, c.Element.Y, c.Element.Width, c.Element.Height)).ToList();
     screen = AsciiRenderer.Render(snapshot with { Marks = marks }, options);
 }
 else if (snapshot.Elements is { Count: > 0 }) controls = ControlList.Build(screen, snapshot);
